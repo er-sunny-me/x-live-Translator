@@ -3,8 +3,8 @@
 A **high-performance, real-time two-way voice translator** built in pure Rust using the **Gemini 3.1 Flash Live API**. It captures your microphone and system audio, translates it in real-time, and routes it to your communication apps (like Discord) using virtual audio cables.
 
 > [!WARNING]
-> **Testing Phase (GUI Version)**  
-> The application has recently been migrated to a native GUI (`egui`). It is currently in the **Testing Phase** and you may encounter occasional audio routing glitches. For production or highly stable usage, the previous **CLI version** is currently more stable. 
+> **Testing Phase**  
+> This entire application is currently in the **Testing Phase**. It is a proof-of-concept for real-time AI voice translation. You may encounter occasional audio routing glitches or unexpected behavior. The previous CLI version was more stable, but this newer GUI architecture is actively being stabilized.
 
 ---
 
