@@ -1,93 +1,86 @@
-# Xtranslate (Live Voice Translator)
+# Xtranslate (`x-live-Translator`)
 
-A **high-performance, real-time two-way voice translator** built in pure Rust using the **Gemini 3.1 Flash Live API**. It captures your microphone and system audio, translates it in real-time, and routes it to your communication apps (like Discord) using virtual audio cables.
+A **lightweight, real-time voice & live-caption translator** for Windows built in Rust and powered by the **Gemini Live API**.
 
-> [!WARNING]
-> **Testing Phase**  
-> This entire application is currently in the **Testing Phase**. It is a proof-of-concept for real-time AI voice translation. You may encounter occasional audio routing glitches or unexpected behavior. The previous CLI version was more stable, but this newer GUI architecture is actively being stabilized.
+Works **out of the box in Zero-Driver Mode**—no Voicemeeter, VB-CABLE, or external audio mixers required.
 
 ---
 
-## 🎯 Features
+## Features
 
-- ✅ **Native GUI**: Easy-to-use interface for selecting input/output audio devices.
-- ✅ **Two-way System-wide Translation**:
-  - **Incoming**: Translates your friend's voice (Discord/Game) to your language.
-  - **Outgoing**: Translates your voice (Microphone) to their language.
-- ✅ **Live Audio Routing**: Uses VB-CABLE to route your translated voice seamlessly into any game or app.
-- ✅ **Auto-Breaker**: Automatically detects continuous speech and forces translation in segments so no audio is lost.
-- ✅ **Persistent Settings**: Remembers your device selections and API keys securely in your AppData folder.
-
----
-
-## 📋 Requirements
-
-- **Rust**: `stable` toolchain ([Install via rustup.rs](https://rustup.rs/))
-- **Windows**: Currently Windows-only (uses WASAPI loopback)
-- **Gemini API Key**: [Get from Google AI Studio](https://aistudio.google.com/)
-- **VB-CABLE Virtual Audio Device**: Required to route the translated audio to Discord/Games. [Download from vb-audio.com](https://vb-audio.com/Cable/)
+- **Zero-Driver Default Mode (Ready on First Launch)**:
+  - **System Audio Capture (Native WASAPI Loopback)**: Automatically captures your active Windows playback device and recovers gracefully if your default output device changes.
+  - **Default Microphone Capture**: Captures your Windows default microphone with zero manual audio routing.
+  - **Live Captions + Non-Blocking Speaker Playback**: Displays real-time `[IN]` and `[OUT]` translations in the UI while playing incoming translated speech to your speakers/headphones (with automatic barge-in queue flushing and temporary loopback suppression during playback).
+- **Optional Virtual Mic Mode (For Discord / Meet / Games)**:
+  - Disabled by default in Settings.
+  - Includes a modular `virtual_driver_manager` that detects an installed virtual microphone driver (e.g., a signed SysVAD driver) and provides a one-click UAC-elevated **Install Virtual Mic Driver** button (`pnputil /add-driver ... /install`) when a signed `.inf`/`.sys` bundle is placed in `driver/`.
+- **Microsoft Store (MSIX) Ready**:
+  - Stores settings and logs exclusively in `%APPDATA%\x-live-Translator` (never writes to the read-only installation folder).
+  - Includes [AppxManifest.xml](AppxManifest.xml) and [PRIVACY.md](PRIVACY.md).
 
 ---
 
-## 🚀 Quick Start
+## Requirements
 
-### 1. Install VB-CABLE
-Download and install [VB-CABLE](https://vb-audio.com/Cable/). **Reboot your PC** after installation.
-
-### 2. Clone and Setup
-```powershell
-git clone https://github.com/er-sunny-me/x-live-Translator
-cd x-live-Translator
-```
-
-### 3. Add API Key
-Copy the example config and add your Gemini API Key:
-```powershell
-Copy-Item .env.example .env
-notepad .env
-```
-Add your key inside the `.env` file: `GEMINI_API_KEY=your_api_key_here`
-
-### 4. Run the Application
-```powershell
-cargo run --release
-```
-The GUI will open automatically.
+- **Windows 10 / 11** (64-bit)
+- **Rust** (`stable` toolchain via [rustup.rs](https://rustup.rs/)) to build from source
+- **Gemini API Key** from [Google AI Studio](https://aistudio.google.com/)
 
 ---
 
-## 🎮 How to Setup for Discord / Gaming
+## Quick Start
 
-1. **In Xtranslate GUI**:
-   - **My Microphone**: Select your physical headset mic.
-   - **System Audio (Target's Voice)**: Select your physical headphones (where you hear your friends).
-   - **My Speakers (Translation Playback)**: Select `Default` or your physical headphones.
-   - Click **START TRANSLATION**.
+1. **Build and run:**
+   ```powershell
+   cargo build --release
+   cargo run --release
+   ```
+2. Enter your Gemini API key and set **My Language** and **Target Language** (for example, `hi` and `en`).
+3. Choose a direction and click **START TRANSLATION**. Wait for **Ready**. Stop before changing direction.
 
-2. **In Discord / Game Voice Settings**:
-   - **Input Device (Microphone)**: Select **"CABLE Output (VB-Audio Virtual Cable)"**.
-   - **Output Device (Headphones)**: Select your physical headphones.
+| Direction | Input | Translation |
+| --- | --- | --- |
+| Target → User | Windows system audio only | My language, speakers and captions |
+| User → Target | Microphone only | Target language, captions and selected audio output |
+| Two-way (default) | Both inputs | Both translations |
 
-### How the Audio Flows:
-```text
-[YOU SPEAK]
-Your Mic → Xtranslate → English Translation → VB-CABLE → Discord hears your English voice
+**Hear my translation on speakers / headphones** is on by default. Virtual Mic routing sends your translated voice to the virtual device instead of local speakers.
 
-[THEY SPEAK]
-Discord Audio → Xtranslate (WASAPI Loopback) → Hindi Translation → Your Headphones
-```
+**Echo protection** is enabled by default. With a virtual mic, the app pauses microphone input during outgoing playback and for 650 ms afterwards. Local speaker playback pauses the mic for its duration plus 320 ms. Wait for **Ready** before speaking again. Speech during a pause is lost. You can disable this protection when using isolated devices.
 
----
+In protected Virtual Mic mode, each short outgoing translation is buffered before playback. Long replies normally start after 1.5 seconds of generated audio. The app checks for a returned phrase or identical input and translation within six seconds of the previous reply or repeat. An intentional repeat may also be skipped. Incoming playback buffers up to 360 ms and the app tries to subtract the rendered voice from the system mix so overlapping call audio survives. Other modes use a 160 ms buffer. Distortion, packet loss and overlapping speech can still cause repeats or missing words.
 
-## 🏗️ Architecture
-
-- Built natively in Rust.
-- **`eframe` / `egui`**: For the lightweight graphical user interface.
-- **`cpal`**: For low-level, low-latency audio capture and playback.
-- **`tokio`**: For asynchronous background processing and WebSocket communication.
-- **`tungstenite`**: For real-time connection with the Gemini Live API.
+Under **Settings & Audio Routing**, adjust **Mic noise threshold** if room noise triggers captions or quiet speech is missed. Zero disables the local noise threshold. The default filter keeps up to 240 ms around speech onset and 800 ms after speech.
 
 ---
 
-## 📄 License
-This project is open-source. See LICENSE file in the repository for more details.
+## Optional: Virtual Mic Mode (Discord / Meet / Games)
+
+If you want to send your translated voice into another app's microphone input:
+
+1. Place your signed virtual microphone driver files (`.inf` and `.sys`) in a `driver\` folder next to `xtranslate.exe`.
+2. Open **Settings & Audio Routing** in Xtranslate and click **Install Virtual Mic Driver** (triggers standard Windows UAC prompt).
+3. Enable **Send my translation to a virtual mic instead of speakers** and select the virtual mic output (or leave on `Auto`).
+4. In Discord / Google Meet / game settings, select the installed virtual microphone as your Input Device. Choose physical headphones for output. End any mic test or input monitoring before starting Two-way mode so the returned test audio does not become new input.
+
+---
+
+## Packaging for Microsoft Store (MSIX)
+
+1. Build the release binary:
+   ```powershell
+   cargo build --release
+   ```
+2. Create a staging folder containing:
+   - `target\release\xtranslate.exe`
+   - `AppxManifest.xml` (updated with your Partner Center `Identity` `Name` and `Publisher`)
+   - `Assets\` (`StoreLogo.png`, `Square44x44Logo.png`, `Square150x150Logo.png`, `Wide310x150Logo.png`)
+   - Optional `driver\` folder (if bundling a signed virtual mic driver)
+3. Package and sign with Windows SDK tools (`makeappx.exe` and `signtool.exe`).
+
+---
+
+## Privacy
+
+See [PRIVACY.md](PRIVACY.md). Audio and text are streamed directly to Google's Gemini Live API using your own API key and are never collected or stored by the developer.

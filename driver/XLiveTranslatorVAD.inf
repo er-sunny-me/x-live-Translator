@@ -1,0 +1,170 @@
+[Version]
+Signature   = "$Windows NT$"
+Class       = MEDIA
+Provider    = %ProviderName%
+ClassGUID   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+DriverVer = 12/13/2026,20.3.39.94
+CatalogFile = XLiveTranslatorVAD.cat
+PnpLockDown = 1
+
+[SourceDisksNames]
+222="x-live-Translator Virtual Audio Driver Disk","",222
+
+[SourceDisksFiles]
+XLiveTranslatorVAD.sys=222
+
+[Manufacturer]
+%MfgName%=XLiveVAD,NTamd64.10.0...16299
+
+[XLiveVAD.NTamd64.10.0...16299]
+%XLiveVAD.DeviceDesc%=XLiveVAD_Device, ROOT\XLiveTranslatorVAD
+
+[DestinationDirs]
+XLiveVAD_Device.CopyList=13 ; 13=Package's DriverStore directory
+
+[XLiveVAD_Device.CopyList]
+XLiveTranslatorVAD.sys
+
+[XLiveVAD_Device.AddReg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,XLiveTranslatorVAD.sys
+
+HKR,PowerSettings,SingleComponentMultiFxStates,3,1,0,0,0
+HKR,PowerSettings,ConservationIdleTime,3,3,0,0,0
+HKR,PowerSettings,PerformanceIdleTime,3,3,0,0,0
+HKR,PowerSettings,IdlePowerState,3,3,0,0,0
+
+HKR,Drivers,SubClasses,,"wave,midi,mixer"
+
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\midi\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+
+HKR,Drivers\wave\wdmaud.drv,Description,,%XLiveVAD.DeviceDesc%
+HKR,Drivers\midi\wdmaud.drv,Description,,%XLiveVAD.MidiDesc%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%XLiveVAD.DeviceDesc%
+
+HKR,%MEDIA_CATEGORIES%\%MicInCustomNameGUID%,Name,,%MicInCustomName%
+
+;======================================================
+; render interfaces: virtual loopback speaker output
+;======================================================
+[SYSVAD.I.WaveSpeaker]
+AddReg=SYSVAD.I.WaveSpeaker.AddReg
+
+[SYSVAD.I.WaveSpeaker.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%SYSVAD.WaveSpeaker.szPname%
+
+[SYSVAD.I.TopologySpeaker]
+AddReg=SYSVAD.I.TopologySpeaker.AddReg
+
+[SYSVAD.I.TopologySpeaker.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%SYSVAD.TopologySpeaker.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+;======================================================
+; capture interfaces: virtual microphone input
+;======================================================
+[SYSVAD.I.WaveMicIn]
+AddReg=SYSVAD.I.WaveMicIn.AddReg
+
+[SYSVAD.I.WaveMicIn.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%SYSVAD.WaveMicIn.szPname%
+
+[SYSVAD.I.TopologyMicIn]
+AddReg=SYSVAD.I.TopologyMicIn.AddReg
+
+[SYSVAD.I.TopologyMicIn.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%SYSVAD.TopologyMicIn.szPname%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+;======================================================
+; Device Installation
+;======================================================
+[XLiveVAD_Device.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration, WDMAUDIO.Registration
+CopyFiles=XLiveVAD_Device.CopyList
+AddReg=XLiveVAD_Device.AddReg
+
+[XLiveVAD_Device.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveSpeaker%, SYSVAD.I.WaveSpeaker
+AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_WaveSpeaker%, SYSVAD.I.WaveSpeaker
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveSpeaker%, SYSVAD.I.WaveSpeaker
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologySpeaker%, SYSVAD.I.TopologySpeaker
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologySpeaker%, SYSVAD.I.TopologySpeaker
+
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveMicIn%, SYSVAD.I.WaveMicIn
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicIn%, SYSVAD.I.WaveMicIn
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicIn%, SYSVAD.I.WaveMicIn
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicIn%, SYSVAD.I.TopologyMicIn
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicIn%, SYSVAD.I.TopologyMicIn
+
+[XLiveVAD_Device.NT.Services]
+AddService=xlivetranslatorvad,0x00000002,XLiveVAD_Service_Inst
+
+[XLiveVAD_Service_Inst]
+DisplayName=%XLiveVAD.SvcDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\XLiveTranslatorVAD.sys
+
+[XLiveVAD_Device.NT.HW]
+AddReg = AUDIOHW.AddReg
+
+[AUDIOHW.AddReg]
+HKR,,DeviceType,0x10001,0x0000001D
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GRGWGX;;;BA)(A;;GRGWGX;;;WD)(A;;GRGWGX;;;RC)"
+
+;======================================================
+; WDF
+;======================================================
+[XLiveVAD_Device.NT.Wdf]
+KmdfService = xlivetranslatorvad, XLiveVAD_WdfSect
+
+[XLiveVAD_WdfSect]
+KmdfLibraryVersion = 1.15
+
+;======================================================
+; Strings
+;======================================================
+[Strings]
+KSNAME_WaveSpeaker="WaveSpeaker"
+KSNAME_TopologySpeaker="TopologySpeaker"
+KSNAME_WaveMicIn="WaveMicIn"
+KSNAME_TopologyMicIn="TopologyMicIn"
+
+Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_REALTIME="{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
+KSCATEGORY_TOPOLOGY="{DDA54A40-1E4C-11D1-A050-405705C10000}"
+KSNODETYPE_ANY="{00000000-0000-0000-0000-000000000000}"
+
+PKEY_AudioEndpoint_Association="{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2"
+PKEY_AudioEndpoint_Supports_EventDriven_Mode="{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},7"
+
+MEDIA_CATEGORIES="MediaCategories"
+MicInCustomNameGUID={d48deb08-fd1c-4d1e-b821-9064d49ae96e}
+
+ProviderName="x-live-Translator Open Source"
+MfgName="x-live-Translator Open Source"
+
+XLiveVAD.DeviceDesc="x-live-Translator Virtual Microphone"
+XLiveVAD.SvcDesc="x-live-Translator Virtual Microphone Driver"
+XLiveVAD.MidiDesc="x-live-Translator Virtual MIDI"
+
+SYSVAD.WaveSpeaker.szPname="x-live-Translator Virtual Microphone"
+SYSVAD.TopologySpeaker.szPname="x-live-Translator Virtual Microphone"
+SYSVAD.WaveMicIn.szPname="x-live-Translator Virtual Microphone"
+SYSVAD.TopologyMicIn.szPname="x-live-Translator Virtual Microphone"
+MicInCustomName="x-live-Translator Virtual Microphone"
+

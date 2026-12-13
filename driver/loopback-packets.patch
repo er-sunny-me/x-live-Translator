@@ -1,0 +1,133 @@
+--- a/audio/sysvad/EndpointsCommon/minwavertstream.cpp
++++ b/audio/sysvad/EndpointsCommon/minwavertstream.cpp
+@@ -13,7 +13,10 @@
+ //=============================================================================
+ // Kernel-mode Virtual Audio Loopback Ring Buffer (Render -> Capture)
+ //=============================================================================
+-#define XLIVE_LOOPBACK_RING_BYTES (192000 * 1) // 1 second @ 48kHz 16-bit stereo
++// Fixed 48 kHz stereo PCM16. Bound stale audio if the capture client is idle.
++#define XLIVE_LOOPBACK_RING_BYTES (192u * 120u)
++#define XLIVE_LOOPBACK_PREFILL_BYTES (192u * 40u)
++static BOOLEAN g_LoopbackPrimed = FALSE;
+ 
+ static KSPIN_LOCK g_LoopbackLock;
+ static LONG       g_LoopbackInitState = 0; // 0 = uninit, 1 = initing, 2 = ready
+@@ -55,6 +58,7 @@
+     g_LoopbackReadPos = 0;
+     g_LoopbackWritePos = 0;
+     g_LoopbackAvailable = 0;
++    g_LoopbackPrimed = FALSE;
+     KeReleaseSpinLock(&g_LoopbackLock, oldIrql);
+ }
+ 
+@@ -117,6 +121,18 @@
+     KIRQL oldIrql;
+     KeAcquireSpinLock(&g_LoopbackLock, &oldIrql);
+ 
++    // Render and capture DPCs are independent. Keep complete frames queued
++    // across a late notification instead of splicing zeros into a packet.
++    if (ByteCount <= XLIVE_LOOPBACK_RING_BYTES &&
++        (g_LoopbackAvailable < ByteCount ||
++         (!g_LoopbackPrimed && g_LoopbackAvailable < XLIVE_LOOPBACK_PREFILL_BYTES)))
++    {
++        g_LoopbackPrimed = FALSE;
++        KeReleaseSpinLock(&g_LoopbackLock, oldIrql);
++        RtlZeroMemory(Dest, ByteCount);
++        return;
++    }
++    g_LoopbackPrimed = TRUE;
+     ULONG toCopy = min(ByteCount, g_LoopbackAvailable);
+     if (toCopy > 0)
+     {
+@@ -1219,6 +1235,14 @@
+     {
+         m_ulLastOsWritePacket = oldLastOsWritePacket;
+     }
++    else if (!m_bCapture && m_pDmaBuffer && oldLastOsWritePacket != PacketNumber &&
++             !m_pMiniport->IsOffloadPin(m_ulPin))
++    {
++        // Copy the packet the OS just committed, before the DMA slot is reused.
++        const ULONG validBytes = (Flags & KSSTREAM_HEADER_OPTIONSF_ENDOFSTREAM)
++            ? EosPacketLength : packetSize;
++        PushLoopbackBytes(m_pDmaBuffer + packetIndex * packetSize, validBytes);
++    }
+ 
+     return ntStatus;
+ }
+@@ -1528,6 +1552,33 @@
+ 
+ //=============================================================================
+ #pragma code_seg()
++VOID CMiniportWaveRTStream::CompleteLoopbackPacket()
++{
++    // Match GetReadPacket's completed packet number. Position queries
++    // can occur at arbitrary times and must never advance the FIFO.
++    const ULONG slots = m_ulNotificationsPerBuffer;
++    if (slots && m_pDmaBuffer && m_ulDmaBufferSize >= slots)
++    {
++        const ULONG bytes = m_ulDmaBufferSize / slots;
++        BYTE* packet = m_pDmaBuffer + (LODWORD(m_llPacketCounter) % slots) * bytes;
++        if (m_bCapture)
++        {
++            if (!m_pMiniport->IsLoopbackPin(m_ulPin) &&
++                !m_pMiniport->IsKeywordDetectorPin(m_ulPin))
++            {
++                PopLoopbackBytes(packet, bytes);
++            }
++        }
++        else if (m_ulLastOsWritePacket == ULONG_MAX &&
++                 !m_pMiniport->IsOffloadPin(m_ulPin))
++        {
++            // Legacy event clients that do not use SetWritePacket.
++            PushLoopbackBytes(packet, bytes);
++        }
++    }
++}
++
++#pragma code_seg()
+ VOID CMiniportWaveRTStream::UpdatePosition
+ (
+     _In_ LARGE_INTEGER ilQPC
+@@ -1561,8 +1612,12 @@
+ 
+     if (m_bCapture)
+     {
+-        // Write sine wave to buffer.
+-        WriteBytes(ByteDisplacement);
++        // Notified microphone packets are filled exactly once in TimerNotifyRT.
++        if (!m_ulNotificationsPerBuffer || m_pMiniport->IsLoopbackPin(m_ulPin) ||
++            m_pMiniport->IsKeywordDetectorPin(m_ulPin))
++        {
++            WriteBytes(ByteDisplacement);
++        }
+     }
+     else
+     {
+@@ -1603,7 +1658,7 @@
+                                         0);
+         }
+ 
+-        if (!m_pMiniport->IsOffloadPin(m_ulPin))
++        if (!m_ulNotificationsPerBuffer && !m_pMiniport->IsOffloadPin(m_ulPin))
+         {
+             ULONG loopbackOffset = m_ullLinearPosition % m_ulDmaBufferSize;
+             ULONG remaining = ByteDisplacement;
+@@ -1933,6 +1988,7 @@
+ 
+     if (!_this->m_bEoSReceived)
+     {
++        _this->CompleteLoopbackPacket();
+         _this->m_llPacketCounter++;
+     }
+ 
+--- a/audio/sysvad/EndpointsCommon/minwavertstream.h
++++ b/audio/sysvad/EndpointsCommon/minwavertstream.h
+@@ -281,6 +281,8 @@
+         return m_pAudioModules;
+     }
+         
++    VOID CompleteLoopbackPacket();
++
+     VOID WriteBytes
+     (
+         _In_ ULONG ByteDisplacement
