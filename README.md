@@ -90,4 +90,4 @@ Discord Audio → Xtranslate (WASAPI Loopback) → Hindi Translation → Your He
 ---
 
 ## 📄 License
-This project is open-source. See LICENSE file in the repository for more details.
+GPLv3 — use it, change it, share it, but keep your version open source under the same license. See [LICENSE](LICENSE).
