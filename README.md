@@ -1,5 +1,7 @@
 # Xtranslate (`x-live-Translator`)
 
+**🌐 Website: [zero0.in](https://zero0.in)**
+
 A **lightweight, real-time voice & live-caption translator** for Windows built in Rust and powered by the **Gemini Live API**.
 
 Works **out of the box in Zero-Driver Mode**—no Voicemeeter, VB-CABLE, or external audio mixers required.
