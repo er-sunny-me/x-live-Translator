@@ -4,8 +4,7 @@ pub mod input;
 pub mod monitor;
 pub mod output;
 pub mod resample;
-pub mod virtual_driver_manager;
-pub mod virtual_output;
+pub mod vbcable;
 pub mod wasapi_loopback;
 
 use std::sync::{

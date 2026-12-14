@@ -1,24 +1,30 @@
 mod audio;
+mod captions;
 mod config;
 mod gemini;
+mod languages;
 mod logger;
+mod popup;
+mod preview;
+mod settings;
+use settings::SettingsTab;
 
 use anyhow::Result;
-use audio::virtual_driver_manager::{self, VirtualDriverState};
+use audio::vbcable;
 use config::{Config, Direction, MicOutput};
 use eframe::egui;
 use gemini::session::{CaptionEvent, CaptionKind, SessionType};
-use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
-const MAX_CAPTIONS: usize = 200;
-
 enum UiEvent {
     Ready(SessionType, bool),
-    Caption(CaptionEvent),
+    Loopback(bool),
     Status(String),
+    RouteFailed(String),
     Stopped(Option<String>),
 }
 
@@ -34,7 +40,13 @@ pub fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([660.0, 820.0])
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../Assets/Square150x150Logo.png"
+                ))
+                .expect("bundled app icon"),
+            )
+            .with_inner_size([680.0, 720.0])
             .with_min_inner_size([460.0, 620.0]),
         ..Default::default()
     };
@@ -74,13 +86,23 @@ struct LiveTransApp {
     ui_rx: Option<mpsc::UnboundedReceiver<UiEvent>>,
     input_devices: Vec<String>,
     output_devices: Vec<String>,
-    virtual_output_devices: Vec<String>,
     auto_mic_name: Option<String>,
     auto_output_name: Option<String>,
-    driver_state: VirtualDriverState,
+    running_processes: Vec<String>,
+    cable: Option<vbcable::Route>,
     status_message: Option<String>,
-    captions: VecDeque<(String, String, egui::Color32)>,
-    show_settings: bool,
+    panel: Arc<Mutex<popup::PopupSharedState>>,
+    route_failed: bool,
+    loopback_ready: bool,
+    settings: Option<SettingsTab>,
+    models: settings::ModelPicker,
+    preview: preview::Preview,
+    show_tour: bool,
+    tour_step: u8,
+    demo_active: bool,
+    demo_step: usize,
+    demo_started_at: Option<Instant>,
+    has_demo_captions: bool,
 }
 
 impl LiveTransApp {
@@ -88,16 +110,29 @@ impl LiveTransApp {
         let (config, status_message) = match Config::load() {
             Ok(c) => (c, None),
             Err(e) => (
-                Config::default(),
+                Config {
+                    load_failed: true,
+                    ..Default::default()
+                },
                 Some(format!(
-                    "Settings could not be loaded: {e}. Saving will replace the existing settings."
+                    "Settings could not be loaded: {e}. The original file has been preserved."
                 )),
             ),
         };
-        let (input_devices, output_devices, virtual_output_devices) = Self::refresh_devices();
+        Self::with_config(rt, config, status_message)
+    }
+
+    fn with_config(rt: Arc<Runtime>, config: Config, status_message: Option<String>) -> Self {
+        let show_tour = !config.tour_completed && !config.load_failed;
+        let panel = Arc::new(Mutex::new(popup::PopupSharedState {
+            prefs: config.popup.clone(),
+            ..Default::default()
+        }));
+        let (input_devices, output_devices) = Self::refresh_devices();
         let auto_mic_name = audio::devices::resolved_default_physical_input_name();
         let auto_output_name = audio::devices::resolved_default_physical_output_name();
-        let driver_state = virtual_driver_manager::inspect_virtual_driver();
+        let running_processes = audio::wasapi_loopback::list_running_processes();
+        let cable = Self::call_route(&config);
         Self {
             config,
             rt,
@@ -107,20 +142,37 @@ impl LiveTransApp {
             ui_rx: None,
             input_devices,
             output_devices,
-            virtual_output_devices,
             auto_mic_name,
             auto_output_name,
-            driver_state,
+            running_processes,
+            cable,
             status_message,
-            captions: VecDeque::with_capacity(MAX_CAPTIONS),
-            show_settings: false,
+            panel,
+            route_failed: false,
+            loopback_ready: false,
+            settings: None,
+            models: Default::default(),
+            preview: Default::default(),
+            show_tour,
+            tour_step: 0,
+            demo_active: false,
+            demo_step: 0,
+            demo_started_at: None,
+            has_demo_captions: false,
         }
     }
 
-    fn refresh_devices() -> (Vec<String>, Vec<String>, Vec<String>) {
+    fn call_route(cfg: &Config) -> Option<vbcable::Route> {
+        if cfg.mic_output() == MicOutput::VbCable {
+            vbcable::detect().ok()
+        } else {
+            None
+        }
+    }
+
+    fn refresh_devices() -> (Vec<String>, Vec<String>) {
         let mut inputs = vec!["Default".to_string()];
         let mut outputs = vec!["Default".to_string()];
-        let mut virtuals = vec!["Auto".to_string()];
 
         if let Ok(devices) = audio::devices::list_input_devices() {
             for dev in devices {
@@ -131,21 +183,254 @@ impl LiveTransApp {
         }
         if let Ok(devices) = audio::devices::list_output_devices() {
             for dev in devices {
-                if dev.is_virtual {
-                    virtuals.push(dev.name);
-                } else {
+                if !dev.is_virtual {
                     outputs.push(dev.name);
                 }
             }
         }
-        (inputs, outputs, virtuals)
+        (inputs, outputs)
     }
 
     fn push_caption(&mut self, tag: &str, text: String, color: egui::Color32) {
-        if self.captions.len() >= MAX_CAPTIONS {
-            self.captions.pop_front();
+        self.panel.lock().unwrap().captions.push(tag, text, color);
+    }
+
+    fn clear_all(&mut self) {
+        self.clear_demo_captions();
+        self.panel.lock().unwrap().captions.0.clear();
+    }
+
+    fn refresh_audio(&mut self) {
+        (self.input_devices, self.output_devices) = Self::refresh_devices();
+        self.auto_mic_name = audio::devices::resolved_default_physical_input_name();
+        self.auto_output_name = audio::devices::resolved_default_physical_output_name();
+        self.running_processes = audio::wasapi_loopback::list_running_processes();
+        self.cable = Self::call_route(&self.config);
+    }
+
+    fn clear_demo_captions(&mut self) {
+        self.demo_active = false;
+        self.demo_step = 0;
+        self.demo_started_at = None;
+        if self.has_demo_captions {
+            self.panel.lock().unwrap().captions.clear_demo();
+            self.has_demo_captions = false;
         }
-        self.captions.push_back((tag.to_string(), text, color));
+    }
+
+    fn start_demo_preview(&mut self) {
+        if self.is_running {
+            return;
+        }
+        self.clear_demo_captions();
+        self.demo_active = true;
+        self.demo_step = 0;
+        self.demo_started_at = Some(Instant::now());
+        self.has_demo_captions = true;
+        self.advance_demo_preview();
+    }
+
+    fn advance_demo_preview(&mut self) {
+        if !self.demo_active {
+            return;
+        }
+        let Some(started) = self.demo_started_at else {
+            self.demo_active = false;
+            return;
+        };
+        let elapsed = started.elapsed().as_secs_f32();
+        if self.demo_step == 0 {
+            self.push_caption(
+                "[DEMO] [IN  HEARD]",
+                "Hey, can you hear me clearly on voice chat?".to_string(),
+                egui::Color32::from_rgb(180, 210, 230),
+            );
+            self.push_caption(
+                "[DEMO] [IN  TRANS]",
+                "क्या आप मुझे वॉइस चैट पर साफ़ सुन पा रहे हैं?".to_string(),
+                egui::Color32::from_rgb(100, 225, 255),
+            );
+            self.demo_step = 1;
+        }
+        if self.demo_step == 1 && elapsed >= 0.9 {
+            self.push_caption(
+                "[DEMO] [OUT YOU  ]",
+                "हाँ, बिल्कुल साफ़! अब मैच शुरू कर रहा हूँ।".to_string(),
+                egui::Color32::from_rgb(190, 225, 190),
+            );
+            self.demo_step = 2;
+        }
+        if self.demo_step == 2 && elapsed >= 1.8 {
+            self.push_caption(
+                "[DEMO] [OUT TRANS]",
+                "Yes, crystal clear! Starting the match now.".to_string(),
+                egui::Color32::from_rgb(120, 250, 140),
+            );
+            self.demo_active = false;
+        }
+    }
+
+    fn complete_tour(&mut self) {
+        self.show_tour = false;
+        if self.config.tour_completed || self.config.load_failed {
+            return;
+        }
+        self.config.tour_completed = true;
+        if let Err(e) = self.config.save() {
+            self.config.tour_completed = false;
+            self.status_message = Some(format!("Settings save failed: {e}"));
+        }
+    }
+
+    fn draw_tour_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_tour {
+            return;
+        }
+
+        let modal_frame = egui::Frame::window(&ctx.style())
+            .fill(egui::Color32::from_rgb(32, 22, 24))
+            .stroke(egui::Stroke::new(
+                1.5_f32,
+                egui::Color32::from_rgb(200, 65, 65),
+            ))
+            .inner_margin(egui::Margin::same(16.0));
+        let body_color = egui::Color32::from_rgb(235, 228, 228);
+
+        egui::Window::new(
+            egui::RichText::new("Welcome to Xtranslate — Quick Tour")
+                .strong()
+                .color(egui::Color32::WHITE),
+        )
+        .frame(modal_frame)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .fixed_size([(ctx.screen_rect().width()-72.).clamp(300.,500.), 360.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("Step {} / 3", self.tour_step + 1))
+                        .strong()
+                        .color(egui::Color32::from_rgb(255, 115, 115)),
+                );
+            });
+            ui.separator();
+            ui.add_space(6.0);
+
+            match self.tour_step {
+                0 => {
+                    ui.heading(
+                        egui::RichText::new("Live translation")
+                            .color(egui::Color32::WHITE),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "By default, 1-Way (Target -> User) is ON so incoming audio translates out-of-the-box with no extra drivers.",
+                        )
+                        .color(body_color),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "• 1-Way (Target -> User, Default): Captures Discord/Browser/Game audio via WASAPI Process Loopback into [IN] live captions + your speakers.",
+                        )
+                        .color(body_color),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "• 2-Way / User -> Target: Also translates your mic into [OUT] captions (or VB-CABLE for calls — explained in Step 3).",
+                        )
+                        .color(body_color),
+                    );
+                }
+                1 => {
+                    ui.heading(
+                        egui::RichText::new("API Key & Instant Demo Mode")
+                            .color(egui::Color32::WHITE),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Open Settings > API and enter your Google AI Studio key. Pick separate voices under Settings > Voices. Starting translation sends the selected audio to Gemini. Usage limits and charges may apply.",
+                        )
+                        .color(body_color),
+                    );
+                    ui.add_space(6.0);
+                    ui.hyperlink_to(
+                        "Get a Gemini API Key (https://aistudio.google.com/apikey)",
+                        "https://aistudio.google.com/apikey",
+                    );
+                    ui.add_space(10.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Preview an English and Hindi conversation offline. No microphone or API key needed.",
+                        )
+                        .color(body_color),
+                    );
+                    ui.add_space(4.0);
+                    let demo_btn = egui::Button::new(
+                        egui::RichText::new("Try Demo Preview").color(egui::Color32::WHITE),
+                    )
+                    .fill(egui::Color32::from_rgb(185, 45, 45));
+                    if ui.add(demo_btn).clicked() {
+                        self.start_demo_preview();
+                    }
+                    if self.has_demo_captions {
+                        egui::ScrollArea::vertical().max_height(115.).stick_to_bottom(true).show(ui,|ui|{
+                            for line in &mut self.panel.lock().unwrap().captions.0 {
+                                if line.demo {line.show(ui, false);}
+                            }
+                        });
+                    }
+                }
+                _ => {
+                    ui.heading("Sending translated speech to a call");
+                    ui.add_space(8.);
+                    ui.label("Incoming audio, local listening and captions work without VB-CABLE.");
+                    ui.add_space(8.);
+                    ui.label("For calls, choose User to Target or Two-way. In Settings > Audio, enable Send my translated voice to the call. Xtranslate automatically selects the VB-CABLE playback device.");
+                    ui.add_space(8.);
+                    ui.label("In Discord or Meet, choose CABLE Output as the microphone. Keep your headphones as the output device.");
+                }
+            }
+
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Skip Tour").clicked() {
+                    self.complete_tour();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary_fill = egui::Color32::from_rgb(185, 45, 45);
+                    if self.tour_step < 2 {
+                        let next_btn = egui::Button::new(
+                            egui::RichText::new("Next").color(egui::Color32::WHITE),
+                        )
+                        .fill(primary_fill);
+                        if ui.add(next_btn).clicked() {
+                            self.tour_step += 1;
+                        }
+                    } else {
+                        let finish_btn = egui::Button::new(
+                            egui::RichText::new("Finish").color(egui::Color32::WHITE),
+                        )
+                        .fill(primary_fill);
+                        if ui.add(finish_btn).clicked() {
+                            self.complete_tour();
+                        }
+                    }
+                    if ui
+                        .add_enabled(self.tour_step > 0, egui::Button::new("Back"))
+                        .clicked()
+                    {
+                        self.tour_step -= 1;
+                    }
+                });
+            });
+        });
     }
 
     fn connection_label(&self) -> &'static str {
@@ -155,7 +440,13 @@ impl LiveTransApp {
         if self.config.direction.mic() && self.config.echo_protection && audio::protecting_mic() {
             return "Translating - mic paused";
         }
+        if self.config.direction.system() && !self.loopback_ready {
+            return "Waiting for system audio";
+        }
         if self.config.direction.ready(self.ready) {
+            if self.route_failed {
+                return "Outgoing captions only";
+            }
             return "Ready";
         }
         match self.ready {
@@ -166,11 +457,14 @@ impl LiveTransApp {
         }
     }
 
-    fn start_translation(&mut self) {
-        if self.is_running {
+    fn start_translation(&mut self, ctx: &egui::Context) {
+        if self.is_running || self.show_tour || self.config.load_failed {
             return;
         }
 
+        if self.config.gemini_api_key.trim().is_empty() || self.config.validate_models().is_err() {
+            self.settings = Some(SettingsTab::Api);
+        }
         if let Err(e) = self.config.validate() {
             self.status_message = Some(format!("⚠️ {}", e));
             return;
@@ -180,6 +474,10 @@ impl LiveTransApp {
             self.status_message = Some(format!("Settings save failed: {e}"));
             return;
         }
+        self.refresh_audio();
+        self.route_failed = false;
+        self.loopback_ready = false;
+        self.clear_demo_captions();
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
         let (ui_tx, ui_rx) = mpsc::unbounded_channel();
 
@@ -188,19 +486,27 @@ impl LiveTransApp {
         self.is_running = true;
         self.ready = [false; 2];
         self.status_message = None;
+        let panel = self.panel.clone();
+        let repaint = ctx.clone();
         let config_clone = self.config.clone();
         let rt_clone = self.rt.clone();
 
         std::thread::spawn(move || {
             let _guard = rt_clone.enter();
-            let err_msg =
-                match run_translation_session(config_clone, rt_clone, stop_rx, ui_tx.clone()) {
-                    Ok(()) => None,
-                    Err(e) => {
-                        logger::log_line("ERROR", &format!("Session error: {}", e));
-                        Some(e.to_string())
-                    }
-                };
+            let err_msg = match run_translation_session(
+                config_clone,
+                rt_clone,
+                stop_rx,
+                ui_tx.clone(),
+                panel,
+                repaint,
+            ) {
+                Ok(()) => None,
+                Err(e) => {
+                    logger::log_line("ERROR", &format!("Session error: {}", e));
+                    Some(e.to_string())
+                }
+            };
             let _ = ui_tx.send(UiEvent::Stopped(err_msg));
         });
     }
@@ -224,28 +530,12 @@ impl LiveTransApp {
 
         for ev in events {
             match ev {
-                UiEvent::Caption(caption) => {
-                    let (tag, color) = match (caption.session_type, caption.kind) {
-                        (SessionType::Incoming, CaptionKind::InputSpeech) => {
-                            ("[IN  HEARD]", egui::Color32::from_rgb(180, 210, 230))
-                        }
-                        (SessionType::Incoming, CaptionKind::Translation) => {
-                            ("[IN  TRANS]", egui::Color32::from_rgb(100, 225, 255))
-                        }
-                        (SessionType::Outgoing, CaptionKind::InputSpeech) => {
-                            ("[OUT YOU  ]", egui::Color32::from_rgb(190, 225, 190))
-                        }
-                        (SessionType::Outgoing, CaptionKind::Translation) => {
-                            ("[OUT TRANS]", egui::Color32::from_rgb(120, 250, 140))
-                        }
-                    };
-                    // Keep interactive PowerShell diagnostics without persisting speech.
-                    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-                        println!("[{}] {} {}", logger::local_timestamp(), tag, caption.text);
-                    }
-                    self.push_caption(tag, caption.text, color);
-                }
+                UiEvent::Loopback(ready) => self.loopback_ready = ready,
                 UiEvent::Ready(kind, value) => self.ready[kind as usize] = value,
+                UiEvent::RouteFailed(msg) => {
+                    self.route_failed = true;
+                    self.status_message = Some(msg);
+                }
                 UiEvent::Status(msg) => {
                     self.status_message = Some(msg);
                 }
@@ -261,377 +551,350 @@ impl LiveTransApp {
     }
 }
 
-impl eframe::App for LiveTransApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.drain_ui_events();
-
-        if self.is_running {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(
-                    egui::RichText::new("Xtranslate")
-                        .size(24.0)
-                        .color(egui::Color32::from_rgb(255, 100, 100)),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let mode_label = if self.config.virtual_mic_mode {
-                        "Mode: Virtual Mic"
-                    } else {
-                        "Mode: Zero-Driver"
-                    };
-                    ui.label(egui::RichText::new(mode_label).weak());
-                });
+impl LiveTransApp {
+    fn draw_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // Primary Controls
+        if self.config.load_failed {
+            ui.colored_label(egui::Color32::YELLOW,"Settings could not be read. Original file preserved. Retry after restoring the file or back it up and use new settings.");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Retry load").clicked() {
+                    match Config::load() {
+                        Ok(c) => {
+                            self.panel.lock().unwrap().prefs = c.popup.clone();
+                            self.config = c;
+                            self.status_message = None;
+                            self.refresh_audio();
+                        }
+                        Err(e) => self.status_message = Some(e.to_string()),
+                    }
+                }
+                if ui.button("Back up and recover settings").clicked() {
+                    self.status_message = Some(
+                        match Config::get_config_path().and_then(|p| self.config.recover(&p)) {
+                            Ok(p) => format!("Backup saved to {}", p.display()),
+                            Err(e) => format!("Recovery failed: {e}"),
+                        },
+                    );
+                }
             });
+        }
+        ui.add_enabled_ui(!self.is_running, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                languages::picker(ui, "My language", &mut self.config.my_language);
+                if ui.button("Swap").clicked() {
+                    std::mem::swap(
+                        &mut self.config.my_language,
+                        &mut self.config.target_language,
+                    );
+                }
+                languages::picker(ui, "Target language", &mut self.config.target_language);
+            });
+        });
 
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(8.0);
-
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                // Primary Controls
-                ui.label("Gemini API Key:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.config.gemini_api_key)
-                        .password(true)
-                        .hint_text("Enter your Gemini API key")
-                        .desired_width(f32::INFINITY),
+        ui.add_space(10.0);
+        ui.add_enabled_ui(!self.is_running, |ui| {
+            let prev_dir = self.config.direction;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Direction");
+                ui.selectable_value(
+                    &mut self.config.direction,
+                    Direction::TargetToUser,
+                    "Target to User",
                 );
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label("My Language:");
-                    ui.add(egui::TextEdit::singleline(&mut self.config.my_language).desired_width(80.0));
-                    ui.add_space(16.0);
-                    ui.label("Target Language:");
-                    ui.add(egui::TextEdit::singleline(&mut self.config.target_language).desired_width(80.0));
-                });
-
+                ui.selectable_value(&mut self.config.direction, Direction::TwoWay, "Two-way");
+                ui.selectable_value(
+                    &mut self.config.direction,
+                    Direction::UserToTarget,
+                    "User to Target",
+                );
+            });
+            if self.config.direction != prev_dir {
+                self.cable = Self::call_route(&self.config);
+                self.route_failed = false;
+            }
+        });
+        ui.add_space(6.);
+        ui.horizontal_wrapped(|ui| {
+            if self.config.direction.system() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(147, 211, 238),
+                    format!("IN   {}", self.config.voice_label(true)),
+                );
+            }
+            if self.config.direction.mic() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(162, 219, 168),
+                    format!("OUT   {}", self.config.voice_label(false)),
+                );
+            }
+            if !self.is_running && ui.link("Change voices").clicked() {
+                self.settings = Some(SettingsTab::Voices);
+            }
+        });
+        if self.config.mic_output() == MicOutput::VbCable
+            && (self.cable.is_none() || self.route_failed)
+        {
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                "Call audio unavailable. Check Settings > Audio. Outgoing captions still work.",
+            );
+        }
+        ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            if self.is_running {
+                if ui
+                    .add_sized(
+                        [200.0, 38.0],
+                        egui::Button::new(
+                            egui::RichText::new("STOP TRANSLATION")
+                                .size(15.0)
+                                .color(egui::Color32::WHITE),
+                        ),
+                    )
+                    .clicked()
+                {
+                    self.stop_translation();
+                }
                 ui.add_space(10.0);
-                ui.add_enabled_ui(!self.is_running, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Direction");
-                        ui.selectable_value(&mut self.config.direction, Direction::TwoWay, "Two-way");
-                        ui.selectable_value(&mut self.config.direction, Direction::TargetToUser, "Target \u{2192} User");
-                        ui.selectable_value(&mut self.config.direction, Direction::UserToTarget, "User \u{2192} Target");
+                ui.label(
+                    egui::RichText::new(self.connection_label())
+                        .color(if self.connection_label() == "Ready" {
+                            egui::Color32::GREEN
+                        } else {
+                            egui::Color32::YELLOW
+                        })
+                        .strong(),
+                );
+            } else {
+                if ui
+                    .add_sized(
+                        [200.0, 38.0],
+                        egui::Button::new(
+                            egui::RichText::new(if self.config.gemini_api_key.trim().is_empty() {
+                                "SET UP API KEY"
+                            } else {
+                                "START TRANSLATION"
+                            })
+                            .size(15.0)
+                            .color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(173, 43, 50)),
+                    )
+                    .clicked()
+                {
+                    if self.config.gemini_api_key.trim().is_empty() {
+                        self.settings = Some(SettingsTab::Api);
+                    } else {
+                        self.start_translation(ctx);
+                    }
+                }
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new("Stopped")
+                        .color(egui::Color32::from_gray(190))
+                        .strong(),
+                );
+            }
+        });
+
+        if let Some(ref status) = self.status_message {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(status).small());
+        }
+    }
+
+    fn draw_body(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.style_mut()
+            .visuals
+            .widgets
+            .noninteractive
+            .fg_stroke
+            .color = egui::Color32::from_gray(211);
+        ui.spacing_mut().item_spacing.y = 6.;
+        ui.spacing_mut().interact_size.y = 23.;
+        if let Some(tab) = self.settings {
+            self.draw_settings(ui, tab);
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.heading(
+                egui::RichText::new("Xtranslate")
+                    .size(24.0)
+                    .color(egui::Color32::from_rgb(255, 100, 100)),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !self.is_running && !self.config.load_failed,
+                        egui::Button::new("Settings"),
+                    )
+                    .on_disabled_hover_text("Stop translation or recover your settings first.")
+                    .clicked()
+                {
+                    self.settings = Some(if self.config.gemini_api_key.trim().is_empty() {
+                        SettingsTab::Api
+                    } else {
+                        SettingsTab::Voices
                     });
-                });
-                let route=match self.config.direction {
-                    Direction::TwoWay=>"System audio and microphone",
-                    Direction::TargetToUser=>"System audio only. Microphone off.",
-                    Direction::UserToTarget=>"Microphone only. System capture off.",
+                }
+                let mut panel = self.panel.lock().unwrap();
+                if ui
+                    .button(if panel.open { "Hide pop-up" } else { "Pop-up" })
+                    .clicked()
+                {
+                    panel.open = !panel.open;
+                    panel.last_applied = None;
+                }
+                ui.add_space(8.0);
+                let mode_label = match self.config.mic_output() {
+                    MicOutput::VbCable
+                        if self.cable.is_none() || (self.is_running && self.route_failed) =>
+                    {
+                        "Outgoing captions only"
+                    }
+                    MicOutput::VbCable => "VB-CABLE",
+                    MicOutput::Captions => "Outgoing captions only",
+                    _ => "Local audio",
                 };
-                ui.small(route);
-                if self.config.direction.mic() {
-                    if self.config.virtual_mic_mode {
-                        ui.small("My translation goes to the virtual mic.");
-                    } else {
-                        ui.add_enabled(!self.is_running,egui::Checkbox::new(&mut self.config.hear_translation,"Hear my translation on speakers / headphones"));
-                        if self.config.hear_translation && !self.config.echo_protection {ui.small("Use headphones to avoid microphone feedback.");}
-                    }
-                }
-                if self.config.direction.mic() {
-                    ui.add_enabled(!self.is_running,egui::Checkbox::new(&mut self.config.echo_protection, "Echo protection (pause mic during translation playback)"));
-                    if self.config.echo_protection && self.config.virtual_mic_mode {
-                        ui.small("Wait for Ready after playback. Immediate repeats may be skipped.");
-                    }
-                }
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if self.is_running {
-                        if ui
-                            .add_sized(
-                                [200.0, 38.0],
-                                egui::Button::new(
-                                    egui::RichText::new("STOP TRANSLATION")
-                                        .size(15.0)
-                                        .color(egui::Color32::WHITE),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            self.stop_translation();
-                        }
-                        ui.add_space(10.0);
-                        ui.label(
-                            egui::RichText::new(self.connection_label())
-                                .color(if self.config.direction.ready(self.ready) {egui::Color32::GREEN} else {egui::Color32::YELLOW})
-                                .strong(),
-                        );
-                    } else {
-                        if ui
-                            .add_sized(
-                                [200.0, 38.0],
-                                egui::Button::new(
-                                    egui::RichText::new("START TRANSLATION")
-                                        .size(15.0)
-                                        .color(egui::Color32::WHITE),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            self.start_translation();
-                        }
-                        ui.add_space(10.0);
-                        ui.label(
-                            egui::RichText::new("Status: STOPPED")
-                                .color(egui::Color32::RED)
-                                .strong(),
-                        );
-                    }
-                });
-
-                if let Some(ref status) = self.status_message {
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(status).small());
-                }
-
-                let resolved_mic = if self.config.direction.mic(){ self
-                    .config
-                    .mic_device
-                    .as_deref()
-                    .or(self.auto_mic_name.as_deref())
-                    .unwrap_or("None detected")} else {"Off"};
-                let resolved_spk = self
-                    .config
-                    .output_device
-                    .as_deref()
-                    .or(self.auto_output_name.as_deref())
-                    .unwrap_or("None detected");
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Auto Audio -> Mic: {} | Speakers: {}",
-                        resolved_mic, resolved_spk
-                    ))
-                    .small()
-                    .weak(),
-                );
-                ui.label(
-                    egui::RichText::new(format!("Logs: {}", logger::log_paths_display()))
-                        .small()
-                        .weak(),
-                );
-
-                // Live Captions Panel
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Live Captions").strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Clear").clicked() {
-                            self.captions.clear();
-                        }
-                    });
-                });
-
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_min_height(150.0);
-                    egui::ScrollArea::vertical()
-                        .id_source("captions_scroll")
-                        .max_height(180.0)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            if self.captions.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Live captions for the selected direction will appear here.",
-                                    )
-                                    .weak()
-                                    .italics(),
-                                );
-                            } else {
-                                for (tag, text, color) in &self.captions {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(egui::RichText::new(tag).monospace().color(*color));
-                                        ui.label(text);
-                                    });
-                                }
-                            }
-                        });
-                });
-
-                // Settings Section
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let toggle_text = if self.show_settings {
-                        "▼ Settings & Audio Routing"
-                    } else {
-                        "▶ Settings & Audio Routing"
-                    };
-                    if ui.button(toggle_text).clicked() {
-                        self.show_settings = !self.show_settings;
-                    }
-                    if ui.button("Save Settings").clicked() {
-                        match self.config.save() {
-                            Ok(()) => self.status_message = Some("Settings saved.".to_string()),
-                            Err(e) => self.status_message = Some(format!("⚠️ Save failed: {}", e)),
-                        }
-                    }
-                });
-
-                if self.show_settings {
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Audio Devices (Auto-Selects Physical Mic & Speakers)").strong());
-                    if ui.button("Refresh Devices").clicked() {
-                        let (i, o, v) = Self::refresh_devices();
-                        self.input_devices = i;
-                        self.output_devices = o;
-                        self.virtual_output_devices = v;
-                        self.auto_mic_name = audio::devices::resolved_default_physical_input_name();
-                        self.auto_output_name = audio::devices::resolved_default_physical_output_name();
-                        self.driver_state = virtual_driver_manager::inspect_virtual_driver();
-                    }
-
-                    ui.horizontal(|ui| {
-                        ui.label("My Microphone:");
-                        let mut current_mic = self
-                            .config
-                            .mic_device
-                            .clone()
-                            .unwrap_or_else(|| "Default".to_string());
-                        egui::ComboBox::from_id_source("mic")
-                            .selected_text(&current_mic)
-                            .show_ui(ui, |ui| {
-                                for dev in &self.input_devices {
-                                    ui.selectable_value(&mut current_mic, dev.clone(), dev);
-                                }
-                            });
-                        self.config.mic_device = if current_mic == "Default" {
-                            None
-                        } else {
-                            Some(current_mic)
-                        };
-                    });
-
-                    ui.add_enabled_ui(!self.is_running && self.config.direction.mic(), |ui|{
-                        ui.add(egui::Slider::new(&mut self.config.mic_threshold,0..=800).text("Mic noise threshold"));
-                        ui.small("Raise for false captions. Lower for soft speech. 0 disables filtering.");
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("System Audio (WASAPI Loopback):");
-                        let mut current_sys = self
-                            .config
-                            .system_audio_device
-                            .clone()
-                            .unwrap_or_else(|| "Default".to_string());
-                        egui::ComboBox::from_id_source("sys")
-                            .selected_text(&current_sys)
-                            .show_ui(ui, |ui| {
-                                for dev in &self.output_devices {
-                                    ui.selectable_value(&mut current_sys, dev.clone(), dev);
-                                }
-                            });
-                        self.config.system_audio_device = if current_sys == "Default" {
-                            None
-                        } else {
-                            Some(current_sys)
-                        };
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.label("Speakers / headphones:");
-                        let mut current_out = self
-                            .config
-                            .output_device
-                            .clone()
-                            .unwrap_or_else(|| "Default".to_string());
-                        egui::ComboBox::from_id_source("out")
-                            .selected_text(&current_out)
-                            .show_ui(ui, |ui| {
-                                for dev in &self.output_devices {
-                                    ui.selectable_value(&mut current_out, dev.clone(), dev);
-                                }
-                            });
-                        self.config.output_device = if current_out == "Default" {
-                            None
-                        } else {
-                            Some(current_out)
-                        };
-                    });
-
-                    // Optional Virtual Mic Mode
-                    ui.add_space(12.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new("Optional: Virtual Mic Mode (Discord / Meet / Games)").strong());
-                    ui.add_enabled(!self.is_running, egui::Checkbox::new(
-                        &mut self.config.virtual_mic_mode,
-                        "Send my translation to a virtual mic instead of speakers",
-                    ));
-
-                    ui.label(egui::RichText::new(self.driver_state.summary_message()).small());
-
-                    ui.horizontal(|ui| {
-                        if ui.button("Refresh Driver Status").clicked() {
-                            self.driver_state = virtual_driver_manager::inspect_virtual_driver();
-                        }
-                        if !self.driver_state.is_installed()
-                            && ui.button("Install Virtual Mic Driver").clicked()
-                        {
-                            match virtual_driver_manager::install_virtual_mic_driver() {
-                                Ok(msg) => self.status_message = Some(msg),
-                                Err(e) => self.status_message = Some(format!("⚠️ {}", e)),
-                            }
-                            self.driver_state = virtual_driver_manager::inspect_virtual_driver();
-                        }
-                    });
-
-                    if self.config.virtual_mic_mode {
-                        ui.horizontal(|ui| {
-                            ui.label("Virtual Mic Output:");
-                            let mut current_virt = self
-                                .config
-                                .virtual_mic_device
-                                .clone()
-                                .unwrap_or_else(|| "Auto".to_string());
-                            egui::ComboBox::from_id_source("virt")
-                                .selected_text(&current_virt)
-                                .show_ui(ui, |ui| {
-                                    for dev in &self.virtual_output_devices {
-                                        ui.selectable_value(&mut current_virt, dev.clone(), dev);
-                                    }
-                                });
-                            self.config.virtual_mic_device = if current_virt == "Auto" {
-                                None
-                            } else {
-                                Some(current_virt)
-                            };
-                        });
-                    }
-
-                    // Prompts
-                    ui.add_space(12.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new("Incoming Prompt (What you hear):")
-                            .color(egui::Color32::from_rgb(255, 150, 150)),
-                    );
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.config.incoming_prompt)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(4),
-                    );
-
-                    ui.add_space(8.0);
-                    ui.label(
-                        egui::RichText::new("Outgoing Prompt (What they hear / Live Caption):")
-                            .color(egui::Color32::from_rgb(255, 150, 150)),
-                    );
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.config.outgoing_prompt)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(4),
-                    );
+                if ui.available_width() > 142. {
+                    ui.label(mode_label);
                 }
             });
         });
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(8.0);
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            self.draw_controls(ui, ctx);
+            // Live Captions Panel
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Live Captions").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Clear").clicked() {
+                        self.clear_all();
+                    }
+                });
+            });
+
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_min_height(
+                    (ui.ctx().screen_rect().height() - ui.cursor().top() - 30.).clamp(220., 480.),
+                );
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::vertical()
+                    .id_source("captions_scroll")
+                    .max_height(ui.available_height().clamp(300.0, 480.0))
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        let mut panel = self.panel.lock().unwrap();
+                        if panel.captions.0.is_empty() {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Live captions for the selected direction will appear here.",
+                                )
+                                .weak()
+                                .italics(),
+                            );
+                        } else {
+                            for line in &mut panel.captions.0 {
+                                line.show(ui, false);
+                            }
+                        }
+                    });
+            });
+        });
+    }
+}
+
+impl eframe::App for LiveTransApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let was_running = self.is_running;
+        let was_demo = self.demo_active;
+        self.drain_ui_events();
+        let action = {
+            let mut panel = self.panel.lock().unwrap();
+            self.config.popup = panel.prefs.clone();
+            panel.action.take()
+        };
+        match action {
+            Some(popup::Action::Start)
+                if self.settings.is_none() && !self.show_tour && !self.is_running =>
+            {
+                self.start_translation(ctx)
+            }
+            Some(popup::Action::Stop) if self.is_running && self.stop_tx.is_some() => {
+                self.stop_translation()
+            }
+            Some(popup::Action::Clear) => self.clear_all(),
+            Some(popup::Action::Demo) if !self.show_tour => self.start_demo_preview(),
+            _ => {}
+        }
+        self.advance_demo_preview();
+
+        if self.is_running {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if self.demo_active {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_enabled_ui(!self.show_tour, |ui| {
+                self.draw_body(ui, ctx);
+            });
+            if self.show_tour {
+                ui.painter().rect_filled(
+                    ctx.screen_rect(),
+                    0.0,
+                    egui::Color32::from_black_alpha(135),
+                );
+            }
+        });
+
+        if self.settings != Some(SettingsTab::Voices) || self.is_running {
+            self.preview.stop();
+        }
+        self.draw_tour_modal(ctx);
+        let open = {
+            let mut panel = self.panel.lock().unwrap();
+            panel.locked = self.settings.is_some()
+                || self.show_tour
+                || self.config.load_failed
+                || (self.is_running && self.stop_tx.is_none());
+            panel.is_running = self.is_running;
+            panel.status = if self.is_running {
+                match self.connection_label() {
+                    "Ready" => "Live",
+                    "Translating - mic paused" => "Paused",
+                    "Outgoing captions only" => "Text only",
+                    "Waiting for system audio" => "No system audio",
+                    "Stopping..." => "Stopping",
+                    _ => "Connecting",
+                }
+            } else if self.has_demo_captions {
+                "Demo"
+            } else {
+                "Stopped"
+            }
+            .into();
+            panel.open
+        };
+        if open {
+            popup::show_popup_panel(ctx, &self.panel);
+            if was_demo
+                || self.demo_active
+                || self.is_running
+                || was_running
+                || action.is_some()
+                || ctx.input(|i| i.pointer.any_released())
+            {
+                ctx.request_repaint_of(popup::popup_viewport_id());
+            }
+        }
     }
 }
 
@@ -640,6 +903,8 @@ fn run_translation_session(
     rt: Arc<Runtime>,
     stop_rx: tokio::sync::oneshot::Receiver<()>,
     ui_tx: mpsc::UnboundedSender<UiEvent>,
+    panel: Arc<Mutex<popup::PopupSharedState>>,
+    repaint: egui::Context,
 ) -> Result<()> {
     logger::log_line(
         "SYS",
@@ -652,15 +917,44 @@ fn run_translation_session(
     let (mic_tx, _) = tokio::sync::broadcast::channel::<Vec<i16>>(128);
 
     let (caption_tx, mut caption_rx) = mpsc::unbounded_channel::<CaptionEvent>();
-    let ui_tx_captions = ui_tx.clone();
+
     let caption_forwarder = rt.spawn(async move {
-        while let Some(ev) = caption_rx.recv().await {
-            let _ = ui_tx_captions.send(UiEvent::Caption(ev));
+        while let Some(caption) = caption_rx.recv().await {
+            let (tag, color) = match (caption.session_type, caption.kind) {
+                (SessionType::Incoming, CaptionKind::InputSpeech) => {
+                    ("[IN  HEARD]", egui::Color32::from_rgb(180, 210, 230))
+                }
+                (SessionType::Incoming, CaptionKind::Translation) => {
+                    ("[IN  TRANS]", egui::Color32::from_rgb(100, 225, 255))
+                }
+                (SessionType::Outgoing, CaptionKind::InputSpeech) => {
+                    ("[OUT YOU  ]", egui::Color32::from_rgb(190, 225, 190))
+                }
+                (SessionType::Outgoing, CaptionKind::Translation) => {
+                    ("[OUT TRANS]", egui::Color32::from_rgb(120, 250, 140))
+                }
+            };
+            // Keep interactive PowerShell diagnostics without persisting speech.
+            if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                println!("[{}] {} {}", logger::local_timestamp(), tag, caption.text);
+            }
+            // A minimized root window must not stall the floating caption stream.
+            let open = {
+                let mut state = panel.lock().unwrap();
+                state.captions.push(tag, caption.text, color);
+                state.open
+            };
+            repaint.request_repaint_of(egui::ViewportId::ROOT);
+            if open {
+                repaint.request_repaint_of(popup::popup_viewport_id());
+            }
         }
     });
 
-    let monitor = (config.echo_protection && config.virtual_mic_mode && config.direction.system())
-        .then(audio::monitor::Monitor::default);
+    let monitor = (config.echo_protection
+        && config.mic_output() == MicOutput::VbCable
+        && config.direction.system())
+    .then(audio::monitor::Monitor::default);
     // 1. Native Windows WASAPI Loopback capture for incoming system audio
     #[cfg(windows)]
     let _loopback_handle = if !config.direction.system() {
@@ -669,7 +963,9 @@ fn run_translation_session(
         match audio::wasapi_loopback::start_wasapi_loopback(
             system_audio_tx.clone(),
             config.system_audio_device.clone(),
+            config.target_process.clone(),
             monitor.clone(),
+            ui_tx.clone(),
         ) {
             Ok(handle) => Some(handle),
             Err(e) => {
@@ -738,8 +1034,7 @@ fn run_translation_session(
         MicOutput::Speakers => Some(audio::output::start_audio_output_with_device(
             config.output_device.as_deref(),
         )),
-        MicOutput::VirtualMic => Some(audio::virtual_output::start_virtual_output(
-            config.virtual_mic_device.as_deref(),
+        MicOutput::VbCable => Some(audio::vbcable::start(
             echo.as_ref().map(|r| r.virtual_output.clone()),
         )),
         MicOutput::Off | MicOutput::Captions => None,
@@ -747,7 +1042,7 @@ fn run_translation_session(
     let (_outgoing_stream, outgoing_playback) = match outgoing {
         Some(Ok((stream, handle))) => (Some(stream), Some(handle)),
         Some(Err(e)) => {
-            let _ = ui_tx.send(UiEvent::Status(format!(
+            let _ = ui_tx.send(UiEvent::RouteFailed(format!(
                 "Outgoing {output:?} unavailable ({e}). Captions only."
             )));
             (None, None)
@@ -762,33 +1057,20 @@ fn run_translation_session(
         ),
     );
 
-    let incoming_config = gemini::session::SessionConfig {
-        protect_virtual: config.echo_protection && config.virtual_mic_mode,
-        echo: echo.clone(),
-        api_key: config.gemini_api_key.trim().to_owned(),
-        model: config.gemini_model.clone(),
-        session_type: SessionType::Incoming,
-        source_language: config.target_language.clone(),
-        target_language: config.my_language.clone(),
-        system_instruction: config
-            .incoming_prompt
-            .replace("{TARGET_LANG}", &config.my_language),
-    };
-
-    let outgoing_config = gemini::session::SessionConfig {
-        protect_virtual: config.echo_protection
-            && output == MicOutput::VirtualMic
-            && outgoing_playback.is_some(),
-        echo: echo.clone(),
-        api_key: config.gemini_api_key.trim().to_owned(),
-        model: config.gemini_model.clone(),
-        session_type: SessionType::Outgoing,
-        source_language: config.my_language.clone(),
-        target_language: config.target_language.clone(),
-        system_instruction: config
-            .outgoing_prompt
-            .replace("{TARGET_LANG}", &config.target_language),
-    };
+    let protect_virtual =
+        config.echo_protection && output == MicOutput::VbCable && outgoing_playback.is_some();
+    let incoming_config = gemini::session::SessionConfig::from_settings(
+        &config,
+        SessionType::Incoming,
+        protect_virtual,
+        echo.clone(),
+    );
+    let outgoing_config = gemini::session::SessionConfig::from_settings(
+        &config,
+        SessionType::Outgoing,
+        protect_virtual,
+        echo,
+    );
 
     // Keep both network futures scoped to the session. Dropping the select
     // cancels reads, writes and reconnect delays before the UI can restart.
@@ -838,6 +1120,12 @@ async fn run_direction(
         }
         if ui.send(UiEvent::Ready(cfg.session_type, false)).is_err() {
             return Ok(());
+        }
+        if result
+            .as_ref()
+            .is_err_and(|e| e.is::<gemini::session::SetupRejected>())
+        {
+            anyhow::bail!("{:?} setup rejected for {}. Check the API key, model access, quota and voice in Settings.", cfg.session_type, gemini::models::label(&cfg.model));
         }
         if started.elapsed().as_secs() > 60 {
             delay = 1;

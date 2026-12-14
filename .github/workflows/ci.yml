@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-and-package:
+    name: Build, Test, Lint & Package (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build release binary & layout-test MSIX
+        shell: pwsh
+        run: .\Build-StorePackage.ps1 -LayoutTest
+
+      - name: Ensure WiX Toolset v3.14 is available
+        shell: pwsh
+        run: |
+          if ($env:WIX -and (Test-Path (Join-Path $env:WIX 'bin\candle.exe'))) {
+            Write-Host "Using preinstalled WiX at $($env:WIX)bin"
+            "WIX_BIN=$(Join-Path $env:WIX 'bin')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            exit 0
+          }
+          $wixDir = 'target\wix-3.14.1'
+          if (!(Test-Path (Join-Path $wixDir 'candle.exe'))) {
+            New-Item -ItemType Directory -Force -Path $wixDir | Out-Null
+            $zip = Join-Path $env:RUNNER_TEMP 'wix314-binaries.zip'
+            Invoke-WebRequest -Uri 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $wixDir -Force
+          }
+          "WIX_BIN=$wixDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build & validate unsigned MSI
+        shell: pwsh
+        run: .\Build-Msi.ps1 -SkipCargoBuild -WixBin "$env:WIX_BIN"
+
+      - name: Upload unsigned CI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-unsigned-packages
+          path: |
+            target/release/xtranslate.exe
+            target/Xtranslate-layout-test.msix
+            target/msi/Xtranslate-*-x64.msi
+            target/msi/Xtranslate-*-x64.msi.sha256
+          retention-days: 7

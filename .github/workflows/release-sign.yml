@@ -1,0 +1,240 @@
+# SignPath Foundation Code Signing & Microsoft Packaging Workflow
+#
+# Required GitHub Repository / Environment Settings before running signing jobs:
+#   Secret:
+#     SIGNPATH_API_TOKEN                  (CI User API token from SignPath.io)
+#   Repository Variables:
+#     SIGNPATH_ORGANIZATION_ID            (Your SignPath Foundation Organization GUID)
+#     SIGNPATH_PROJECT_SLUG               (e.g. xtranslate)
+#     SIGNPATH_SIGNING_POLICY_SLUG        (e.g. release-signing)
+#     SIGNPATH_EXE_ARTIFACT_CONFIG_SLUG   (e.g. unsigned-exe)
+#     SIGNPATH_MSI_ARTIFACT_CONFIG_SLUG   (e.g. unsigned-msi)
+#   Optional Microsoft Store Variables (Partner Center MSIX):
+#     MS_STORE_IDENTITY_NAME              (e.g. Xtranslate.LiveTranslator)
+#     MS_STORE_PUBLISHER                  (e.g. CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX)
+#     MS_STORE_PUBLISHER_DISPLAY_NAME     (Partner Center Publisher Display Name)
+
+name: Release & SignPath Signing
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build Unsigned Release & Store MSIX
+    runs-on: windows-latest
+    outputs:
+      exe-artifact-id: ${{ steps.upload-unsigned-exe.outputs.artifact-id }}
+      version: ${{ steps.meta.outputs.version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Read package version
+        id: meta
+        shell: pwsh
+        run: |
+          $meta = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $ver = ($meta.packages | Where-Object { $_.name -eq 'xtranslate' }).version
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build release executable
+        run: cargo build --locked --release --bin xtranslate
+
+      - name: Upload unsigned executable for SignPath
+        id: upload-unsigned-exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-exe
+          path: target/release/xtranslate.exe
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build Microsoft Store MSIX package
+        shell: pwsh
+        run: |
+          if ('${{ vars.MS_STORE_PUBLISHER }}') {
+            $idName = if ('${{ vars.MS_STORE_IDENTITY_NAME }}') { '${{ vars.MS_STORE_IDENTITY_NAME }}' } else { 'Xtranslate.LiveTranslator' }
+            $pubDisp = if ('${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME }}') { '${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME }}' } else { 'Xtranslate Contributors' }
+            .\Build-StorePackage.ps1 -SkipCargoBuild `
+              -IdentityName $idName `
+              -Publisher '${{ vars.MS_STORE_PUBLISHER }}' `
+              -PublisherDisplayName $pubDisp `
+              -Version "${{ steps.meta.outputs.version }}.0"
+          } else {
+            Write-Host 'MS_STORE_PUBLISHER not configured; building LayoutTest MSIX only.'
+            .\Build-StorePackage.ps1 -SkipCargoBuild -LayoutTest
+          }
+
+      - name: Upload Microsoft Store MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: store-msix
+          path: target/Xtranslate*.msix
+          if-no-files-found: error
+          retention-days: 14
+
+  sign-exe-and-build-msi:
+    name: Sign Executable (SignPath) & Build MSI
+    needs: build
+    if: vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: windows-latest
+    outputs:
+      msi-artifact-id: ${{ steps.upload-unsigned-msi.outputs.artifact-id }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sign xtranslate.exe via SignPath Foundation
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'xtranslate' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_EXE_ARTIFACT_CONFIG_SLUG || 'unsigned-exe' }}
+          github-artifact-id: ${{ needs.build.outputs.exe-artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signed-exe
+
+      - name: Verify Authenticode signature on xtranslate.exe
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -LiteralPath '${{ runner.temp }}\signed-exe' -Filter 'xtranslate.exe' -Recurse | Select-Object -First 1
+          if (!$exe) { throw 'Signed xtranslate.exe was not returned by SignPath.' }
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName
+          Write-Host "EXE Signature Status: $($sig.Status), Subject: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw "Invalid signature status: $($sig.Status)" }
+          $dir = Join-Path $env:RUNNER_TEMP 'exe-bin'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item -LiteralPath $exe.FullName -Destination (Join-Path $dir 'xtranslate.exe') -Force
+
+      - name: Upload signed standalone executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-exe
+          path: ${{ runner.temp }}/exe-bin/xtranslate.exe
+          retention-days: 30
+
+      - name: Ensure WiX Toolset v3.14 is available
+        shell: pwsh
+        run: |
+          if ($env:WIX -and (Test-Path (Join-Path $env:WIX 'bin\candle.exe'))) {
+            "WIX_BIN=$(Join-Path $env:WIX 'bin')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            exit 0
+          }
+          $wixDir = 'target\wix-3.14.1'
+          if (!(Test-Path (Join-Path $wixDir 'candle.exe'))) {
+            New-Item -ItemType Directory -Force -Path $wixDir | Out-Null
+            $zip = Join-Path $env:RUNNER_TEMP 'wix314-binaries.zip'
+            Invoke-WebRequest -Uri 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip' -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $wixDir -Force
+          }
+          "WIX_BIN=$wixDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Package signed xtranslate.exe into WiX MSI
+        shell: pwsh
+        run: |
+          .\Build-Msi.ps1 -SkipCargoBuild -BinDir "$env:RUNNER_TEMP\exe-bin" -WixBin "$env:WIX_BIN"
+
+      - name: Upload unsigned MSI for SignPath
+        id: upload-unsigned-msi
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-msi
+          path: target/msi/Xtranslate-${{ needs.build.outputs.version }}-x64.msi
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-msi:
+    name: Sign Windows Installer (SignPath)
+    needs: [build, sign-exe-and-build-msi]
+    if: vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: windows-latest
+
+    steps:
+      - name: Download signed standalone executable
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-exe
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Sign Xtranslate MSI via SignPath Foundation
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'xtranslate' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_MSI_ARTIFACT_CONFIG_SLUG || 'unsigned-msi' }}
+          github-artifact-id: ${{ needs.sign-exe-and-build-msi.outputs.msi-artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signed-msi
+
+      - name: Verify MSI Authenticode signature & generate SHA256SUMS
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem -LiteralPath '${{ runner.temp }}\signed-msi' -Filter '*.msi' -Recurse | Select-Object -First 1
+          if (!$msi) { throw 'Signed MSI was not returned by SignPath.' }
+          $sig = Get-AuthenticodeSignature -LiteralPath $msi.FullName
+          Write-Host "MSI Signature Status: $($sig.Status), Subject: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw "Invalid MSI signature status: $($sig.Status)" }
+          $out = '${{ runner.temp }}\release-assets'
+          Copy-Item -LiteralPath $msi.FullName -Destination (Join-Path $out $msi.Name) -Force
+          $sums = Get-ChildItem -LiteralPath $out -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)  $($_.Name)"
+          }
+          Set-Content -LiteralPath (Join-Path $out 'SHA256SUMS.txt') -Value $sums -Encoding ASCII
+
+      - name: Upload signed release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-release-bundle
+          path: ${{ runner.temp }}/release-assets/*
+          retention-days: 90
+
+  github-release:
+    name: Publish GitHub Release
+    needs: [build, sign-msi]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download signed release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-release-bundle
+          path: release-files
+
+      - name: Download Microsoft Store MSIX
+        uses: actions/download-artifact@v4
+        with:
+          name: store-msix
+          path: release-files
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-files/*

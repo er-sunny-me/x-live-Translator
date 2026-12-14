@@ -60,9 +60,9 @@
 
     <Product
         Id='*'
-        Name='xtranslate'
+        Name='Xtranslate'
         UpgradeCode='AFE1530A-906F-454B-98C1-A152BAD7DF5E'
-        Manufacturer='LiveTrans Team'
+        Manufacturer='Xtranslate Contributors'
         Language='1033'
         Codepage='1252'
         Version='$(var.Version)'>
@@ -70,7 +70,7 @@
         <Package Id='*'
             Keywords='Installer'
             Description='Live Voice Translator using Gemini Live API'
-            Manufacturer='LiveTrans Team'
+            Manufacturer='Xtranslate Contributors'
             InstallerVersion='450'
             Languages='1033'
             Compressed='yes'
@@ -86,21 +86,9 @@
         <Property Id='DiskPrompt' Value='xtranslate Installation'/>
 
         <Directory Id='TARGETDIR' Name='SourceDir'>
-            <Directory Id='ProgramMenuFolder'>
-                <Directory Id='ApplicationProgramsFolder' Name='Xtranslate'>
-                    <Component Id='ApplicationShortcut' Guid='36DFB6CD-B550-4E83-9DE7-3D32FBE0A6F4'>
-                        <Shortcut Id='ApplicationStartMenuShortcut' 
-                                  Name='Xtranslate' 
-                                  Description='Live Voice Translator'
-                                  Target='[#exe0]'
-                                  WorkingDirectory='APPLICATIONFOLDER'/>
-                        <RemoveFolder Id='CleanUpShortCut' Directory='ApplicationProgramsFolder' On='uninstall'/>
-                        <RegistryValue Root='HKCU' Key='Software\Xtranslate\Xtranslate' Name='installed' Type='integer' Value='1' KeyPath='yes'/>
-                    </Component>
-                </Directory>
-            </Directory>
+            <Directory Id='ProgramMenuFolder'/>
             <Directory Id='$(var.PlatformProgramFilesFolder)' Name='PFiles'>
-                <Directory Id='APPLICATIONFOLDER' Name='xtranslate'>
+                <Directory Id='APPLICATIONFOLDER' Name='Xtranslate'>
                     
                     <!--
                       Enabling the license sidecar file in the installer is a four step process:
@@ -139,7 +127,14 @@
                                 Name='xtranslate.exe'
                                 DiskId='1'
                                 Source='$(var.CargoTargetBinDir)\xtranslate.exe'
-                                KeyPath='yes'/>
+                                KeyPath='yes'>
+                                <Shortcut Id='ApplicationStartMenuShortcut'
+                                          Directory='ProgramMenuFolder'
+                                          Name='Xtranslate'
+                                          Icon='Xtranslate.ico'
+                                          Advertise='yes'
+                                          WorkingDirectory='Bin'/>
+                            </File>
                         </Component>
                     </Directory>
                 </Directory>
@@ -149,7 +144,7 @@
         <Feature
             Id='Binaries'
             Title='Application'
-            Description='Installs all binaries and the license.'
+            Description='Installs Xtranslate and a Start menu shortcut.'
             Level='1'
             ConfigurableDirectory='APPLICATIONFOLDER'
             AllowAdvertise='no'
@@ -163,13 +158,13 @@
             <!--<ComponentRef Id='License'/>-->
 
             <ComponentRef Id='binary0'/>
-            <ComponentRef Id='ApplicationShortcut'/>
+
 
             <Feature
                 Id='Environment'
                 Title='PATH Environment Variable'
                 Description='Add the install location of the [ProductName] executable to the PATH system environment variable. This allows the [ProductName] executable to be called from any location.'
-                Level='1'
+                Level='2'
                 Absent='allow'>
                 <ComponentRef Id='Path'/>
             </Feature>
@@ -184,8 +179,8 @@
           The product icon is the graphic that appears in the Add/Remove
           Programs control panel for the application.
         -->
-        <!--<Icon Id='ProductICO' SourceFile='wix\Product.ico'/>-->
-        <!--<Property Id='ARPPRODUCTICON' Value='ProductICO' />-->
+        <Icon Id='Xtranslate.ico' SourceFile='wix\Xtranslate.ico'/>
+        <Property Id='ARPPRODUCTICON' Value='Xtranslate.ico'/>
 
         
         <!--
@@ -197,7 +192,10 @@
           2. Change the value for `Value` attribute of the following
              `Property` tag to a valid URL.
         -->
-        <!--<Property Id='ARPHELPLINK' Value='ChangeMe'/>-->
+        <Property Id='ARPHELPLINK' Value='https://github.com/er-sunny-me/x-live-Translator'/>
+        <Property Id='ARPURLINFOABOUT' Value='https://github.com/er-sunny-me/x-live-Translator'/>
+        <Property Id='ARPURLUPDATEINFO' Value='https://github.com/er-sunny-me/x-live-Translator/releases'/>
+        <Property Id='ARPCOMMENTS' Value='Real-time voice and live caption translator powered by Gemini Live.'/>
 
         <UI>
             <UIRef Id='WixUI_FeatureTree'/>

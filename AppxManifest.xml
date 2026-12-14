@@ -4,7 +4,7 @@
   Before packaging with makeappx.exe:
     1. Replace Publisher="CN=REPLACE_WITH_YOUR_PUBLISHER_CN" and Package Name with your Partner Center values.
     2. Place Store logo PNGs under Assets\ (StoreLogo.png, Square44x44Logo.png, Square150x150Logo.png, Wide310x150Logo.png).
-    3. Copy target\release\xtranslate.exe (and optional signed driver\ folder) into the staging directory.
+    3. Copy target\release\xtranslate.exe into the staging directory.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -15,12 +15,12 @@
   <Identity
     Name="Xtranslate.LiveTranslator"
     Publisher="CN=REPLACE_WITH_YOUR_PUBLISHER_CN"
-    Version="0.1.0.0"
+    Version="0.1.1.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
     <DisplayName>Xtranslate</DisplayName>
-    <PublisherDisplayName>LiveTrans Team</PublisherDisplayName>
+    <PublisherDisplayName>Xtranslate Contributors</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 

@@ -178,7 +178,13 @@ pub fn start_audio_output_with_device(
     let host = cpal::default_host();
     let device =
         match device_name.filter(|n| !n.trim().is_empty() && !n.eq_ignore_ascii_case("Default")) {
-            Some(name) => super::devices::find_device_by_name(name, false)?,
+            Some(name) => {
+                anyhow::ensure!(
+                    !super::devices::is_virtual_audio_device(name),
+                    "Choose a physical speaker or headphones for local playback"
+                );
+                super::devices::find_device_by_name(name, false)?
+            }
             None => super::devices::select_best_physical_output(&host)?,
         };
 
@@ -412,24 +418,25 @@ mod tests {
             monitor: Some(Default::default()),
             ..Default::default()
         };
+        // Simulated output must not pause concurrent microphone tests via the physical speaker clock.
         let mut frame = [0i16; 480];
         // 400 ms arrive immediately, then a 550 ms delivery stall.
         queue.samples.extend(std::iter::repeat_n(1, 19200));
         for _ in 0..55 {
-            assert_eq!(queue.render(&mut frame, 1, 7680, true), 0);
+            assert_eq!(queue.render(&mut frame, 1, 7680, false), 0);
         }
         queue.samples.extend(std::iter::repeat_n(2, 24000));
         for i in 0..90 {
             if i == 60 {
                 queue.completed = queue.samples.len();
             }
-            assert_eq!(queue.render(&mut frame, 1, 7680, true), 480);
+            assert_eq!(queue.render(&mut frame, 1, 7680, false), 480);
             assert_eq!(frame, [if i < 40 { 1 } else { 2 }; 480]);
         }
         queue.samples.extend([3; 320]);
-        assert_eq!(queue.render(&mut frame, 1, 7680, true), 0);
+        assert_eq!(queue.render(&mut frame, 1, 7680, false), 0);
         queue.completed = queue.samples.len();
-        assert_eq!(queue.render(&mut frame, 1, 7680, true), 320);
+        assert_eq!(queue.render(&mut frame, 1, 7680, false), 320);
         assert_eq!(queue.completed, 0);
         assert_eq!(&frame[..320], &[3; 320]);
         assert_eq!(&frame[320..], &[0; 160]);

@@ -119,22 +119,20 @@ pub fn resample_mono_i16(input: &[i16], source_rate: u32, target_rate: u32) -> V
         return input.to_vec();
     }
 
-    let ratio = source_rate as f64 / target_rate as f64;
-    let out_len = ((input.len() as f64) / ratio).ceil() as usize;
+    // Count frames exactly. Repeated floating-point additions can add an
+    // extra sample per packet at 44.1 kHz, shifting every subsequent packet.
+    let source = u64::from(source_rate);
+    let target = u64::from(target_rate);
+    let out_len = (input.len() as u64 * target).div_ceil(source) as usize;
     let mut output = Vec::with_capacity(out_len);
-
-    let mut pos = 0.0_f64;
-    let last_idx = input.len() - 1;
-    while (pos as usize) < input.len() {
-        let idx = pos as usize;
-        let frac = pos - idx as f64;
+    for frame in 0..out_len {
+        let pos = frame as u64 * source;
+        let idx = (pos / target) as usize;
+        let frac = (pos % target) as f64 / target as f64;
         let s0 = input[idx] as f64;
-        let s1 = input[idx.min(last_idx).saturating_add(1).min(last_idx)] as f64;
-        let interp = s0 + (s1 - s0) * frac;
-        output.push(interp.round().clamp(i16::MIN as f64, i16::MAX as f64) as i16);
-        pos += ratio;
+        let s1 = input[(idx + 1).min(input.len() - 1)] as f64;
+        output.push((s0 + (s1 - s0) * frac).round() as i16);
     }
-
     output
 }
 
@@ -147,6 +145,14 @@ mod tests {
         let stereo = [0.5_f32, -0.5, 1.0, 1.0, -1.0, -1.0];
         let mono = f32_interleaved_to_mono_i16(&stereo, 2);
         assert_eq!(mono, vec![0, i16::MAX, -i16::MAX]);
+    }
+
+    #[test]
+    fn exact_packet_duration_at_44100() {
+        for size in [240, 2400, 36000, 96000] {
+            let converted = resample_mono_i16(&vec![42; size], 24000, 44100);
+            assert_eq!(converted.len(), size * 441 / 240);
+        }
     }
 
     #[test]
