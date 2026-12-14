@@ -18,7 +18,13 @@ pub fn start_audio_input_with_device(
 
     let device =
         match device_name.filter(|n| !n.trim().is_empty() && !n.eq_ignore_ascii_case("Default")) {
-            Some(name) => super::devices::find_device_by_name(name, true)?,
+            Some(name) => {
+                anyhow::ensure!(
+                    !super::devices::is_virtual_audio_device(name),
+                    "Select a physical microphone to avoid a feedback loop"
+                );
+                super::devices::find_device_by_name(name, true)?
+            }
             None => super::devices::select_best_physical_input(&host)?,
         };
 

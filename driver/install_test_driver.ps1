@@ -1,41 +1,27 @@
 <#
 .SYNOPSIS
-    Installs the test-signed x-live-Translator Virtual Microphone (SysVAD) driver.
-    Must be executed in an elevated (Run as Administrator) PowerShell session.
+    Verify an Xtranslate driver returned by Microsoft, then install it on request.
+    This legacy filename is kept for existing automation. Test certificates are never imported.
 #>
 [CmdletBinding()]
-param()
-
+param(
+    [string] $DriverDir = $PSScriptRoot,
+    [switch] $VerifyOnly,
+    [string] $SignTool = "$([Environment]::GetFolderPath('ProgramFilesX86'))\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe"
+)
 $ErrorActionPreference = "Stop"
-
-# Verify Administrator elevation
+$InfFile = Get-Item -LiteralPath (Join-Path $DriverDir "XLiveTranslatorVAD.inf")
+$SysFile = Get-Item -LiteralPath (Join-Path $DriverDir "XLiveTranslatorVAD.sys")
+$CatFile = Get-Item -LiteralPath (Join-Path $DriverDir "XLiveTranslatorVAD.cat")
+if (!(Test-Path -LiteralPath $SignTool -PathType Leaf)) {throw 'Windows SDK SignTool is required. Set -SignTool to its path.'}
+& $SignTool verify /kp /c $CatFile.FullName $SysFile.FullName $InfFile.FullName
+if ($LASTEXITCODE -ne 0) {
+    throw 'Kernel signature check failed. Use the Microsoft-signed package. No certificate, driver or Windows setting was changed.'
+}
+if ($VerifyOnly) {return}
 $currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Error "Please run this script in an Administrator PowerShell prompt."
-    exit 1
-}
-
-$DriverDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$CertPath  = Join-Path $DriverDir "XLiveTranslatorTestCert.cer"
-$InfFile   = Get-ChildItem -Path $DriverDir -Filter "*.inf" | Select-Object -First 1
-
-if (-not (Test-Path $CertPath)) {
-    Write-Error "Certificate not found: $CertPath"
-    exit 1
-}
-if (-not $InfFile) {
-    Write-Error "Driver .inf file not found in: $DriverDir"
-    exit 1
-}
-
-Write-Host "1. Importing test-signing certificate into LocalMachine\Root and LocalMachine\TrustedPublisher..." -ForegroundColor Cyan
-Import-Certificate -FilePath $CertPath -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
-Import-Certificate -FilePath $CertPath -CertStoreLocation "Cert:\LocalMachine\TrustedPublisher" | Out-Null
-
-# Check test-signing boot status (informational only; never alters bcdedit silently)
-$bcdOut = (bcdedit /enum "{current}" 2>$null) -join "`n"
-if ($bcdOut -notmatch "testsigning\s+Yes") {
-    Write-Warning "Windows Test Signing mode appears OFF. If driver loading is blocked, run: bcdedit /set testsigning on (then reboot)."
+    throw "Run the verified installer in an elevated PowerShell session."
 }
 
 $HardwareId = "ROOT\XLiveTranslatorVAD"
@@ -115,13 +101,14 @@ public static class RootDeviceCreator {
 }
 
 Write-Host "3. Installing driver package via pnputil: $($InfFile.FullName)" -ForegroundColor Cyan
-pnputil /add-driver "$($InfFile.FullName)" /install
+& "$env:SystemRoot\System32\pnputil.exe" /add-driver "$($InfFile.FullName)" /install
 if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) {
     Write-Error "pnputil failed with exit code $LASTEXITCODE"
     exit $LASTEXITCODE
 }
 
-Write-Host "4. Scanning for hardware changes..." -ForegroundColor Cyan
-pnputil /scan-devices | Out-Null
-
-Write-Host "`nDone! 'x-live-Translator Virtual Microphone' should now appear in Windows Sound settings and Xtranslate." -ForegroundColor Green
+if ($LASTEXITCODE -eq 3010) {Write-Warning 'Windows requires a restart to finish installation.'; return}
+& "$env:SystemRoot\System32\pnputil.exe" /scan-devices | Out-Null
+$device = Get-PnpDevice -PresentOnly -Class MEDIA | Where-Object { $_.HardwareID -contains $HardwareId }
+if (!$device -or $device.Status -ne "OK") {throw "Device is not running. Check Device Manager. Problem $($device.Problem)"}
+Write-Host "Driver started. Use Refresh audio in Xtranslate to confirm both Windows endpoints."

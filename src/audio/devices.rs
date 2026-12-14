@@ -1,9 +1,12 @@
 use anyhow::Result;
 use cpal::traits::{DeviceTrait, HostTrait};
 
-use super::virtual_driver_manager::KNOWN_VIRTUAL_MIC_KEYWORDS;
-
-const EXTRA_VIRTUAL_KEYWORDS: &[&str] = &[
+const VIRTUAL_KEYWORDS: &[&str] = &[
+    "virtual microphone",
+    "virtual audio",
+    "virtual cable",
+    "cable in 16 ch",
+    "sysvad",
     "vb-audio",
     "cable input",
     "cable output",
@@ -23,10 +26,7 @@ pub struct DeviceInfo {
 /// that must NOT be selected as the physical microphone or physical speakers.
 pub fn is_virtual_audio_device(name: &str) -> bool {
     let lower = name.to_lowercase();
-    KNOWN_VIRTUAL_MIC_KEYWORDS
-        .iter()
-        .chain(EXTRA_VIRTUAL_KEYWORDS.iter())
-        .any(|kw| lower.contains(kw))
+    VIRTUAL_KEYWORDS.iter().any(|kw| lower.contains(kw))
 }
 
 /// Pure device-name selector for testability: prefers `default_name` if it is
@@ -56,7 +56,7 @@ pub fn pick_best_physical_name<'a>(
         }
     }
 
-    physical.first().map(|s| s.as_str()).or(default_name)
+    physical.first().map(|s| s.as_str())
 }
 
 pub fn list_input_devices() -> Result<Vec<DeviceInfo>> {
@@ -136,7 +136,7 @@ pub fn select_best_physical_input(host: &cpal::Host) -> Result<cpal::Device> {
         }
     }
 
-    default_dev.ok_or_else(|| anyhow::anyhow!("No physical microphone device found"))
+    anyhow::bail!("No physical microphone device found")
 }
 
 /// Automatically picks the Windows default physical speaker/headphone device,
@@ -172,7 +172,7 @@ pub fn select_best_physical_output(host: &cpal::Host) -> Result<cpal::Device> {
         }
     }
 
-    default_dev.ok_or_else(|| anyhow::anyhow!("No physical speaker/headphone device found"))
+    anyhow::bail!("No physical speaker/headphone device found")
 }
 
 pub fn resolved_default_physical_input_name() -> Option<String> {
@@ -202,10 +202,7 @@ pub fn find_device_by_name(name: &str, is_input: bool) -> Result<cpal::Device> {
     for device in devices {
         if let Ok(device_name) = device.name() {
             let dev_lower = device_name.to_lowercase();
-            if dev_lower == target_lower
-                || dev_lower.contains(&target_lower)
-                || target_lower.contains(&dev_lower)
-            {
+            if dev_lower == target_lower {
                 return Ok(device);
             }
         }
@@ -221,11 +218,9 @@ mod tests {
     #[test]
     fn test_virtual_device_detection_filters_out_virtual_endpoints() {
         assert!(is_virtual_audio_device(
-            "x-live-Translator Virtual Microphone (x-live-Translator Virtual Microphone)"
+            "CABLE Output (VB-Audio Virtual Cable)"
         ));
-        assert!(is_virtual_audio_device(
-            "Speakers (x-live-Translator Virtual Microphone)"
-        ));
+        assert!(is_virtual_audio_device("Speakers (VB-Audio Virtual Cable)"));
         assert!(!is_virtual_audio_device(
             "Microphone Array (Realtek(R) Audio)"
         ));
@@ -233,14 +228,17 @@ mod tests {
     }
 
     #[test]
+    fn virtual_only_is_not_a_physical_fallback() {
+        assert!(pick_best_physical_name(Some("Other Virtual Microphone"), &[], &[]).is_none());
+    }
+    #[test]
     fn test_pick_best_physical_skips_virtual_default() {
         let candidates = vec![
-            "x-live-Translator Virtual Microphone (x-live-Translator Virtual Microphone)"
-                .to_string(),
+            "CABLE Output (VB-Audio Virtual Cable)".to_string(),
             "Microphone Array (Realtek(R) Audio)".to_string(),
         ];
         let picked = pick_best_physical_name(
-            Some("x-live-Translator Virtual Microphone (x-live-Translator Virtual Microphone)"),
+            Some("CABLE Output (VB-Audio Virtual Cable)"),
             &candidates,
             &["headset", "microphone array", "microphone"],
         );

@@ -1,0 +1,14 @@
+[package]
+name = "xtranslate-popup-test"
+version = "0.1.0"
+edition = "2021"
+description = "Pop-up floating overlay panel test for Xtranslate (existing UI + floating HUD)"
+
+[dependencies]
+eframe = "0.27"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }

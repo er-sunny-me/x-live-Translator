@@ -1,9 +1,12 @@
 [package]
 name = "xtranslate"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
-authors = ["LiveTrans Team <team@example.com>"]
+authors = ["Xtranslate Contributors <aloneheart47315@gmail.com>"]
 description = "Live Voice Translator using Gemini Live API"
+license = "MIT"
+repository = "https://github.com/er-sunny-me/x-live-Translator"
+readme = "README.md"
 
 [dependencies]
 cpal = "0.15"
@@ -16,15 +19,26 @@ anyhow = "1.0"
 futures-util = "0.3"
 eframe = "0.27"
 directories = "5.0"
+tempfile = "3"
+cosmic-text = { version = "0.14.2", default-features = false, features = ["std", "swash"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-core = "0.58"
 windows = { version = "0.58", features = [
+    "implement",
+    "Foundation",
+    "Storage_Streams",
+    "Web_Http_Filters",
+    "Web_Http_Headers",
     "Win32_Media_Audio",
     "Win32_Media_KernelStreaming",
     "Win32_Media_Multimedia",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_Foundation",
     "Win32_Security_Cryptography",
     "Win32_Devices_FunctionDiscovery",
