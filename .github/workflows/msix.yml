@@ -1,0 +1,25 @@
+name: Build MSIX (Microsoft Store)
+on:
+  workflow_dispatch:
+  push:
+    paths: ["AppxManifest.xml", ".github/workflows/msix.yml", "Assets/**"]
+jobs:
+  msix:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - name: Stage and pack MSIX
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force staging\Assets | Out-Null
+          Copy-Item target\release\xtranslate.exe staging\
+          Copy-Item AppxManifest.xml staging\
+          Copy-Item Assets\*.png staging\Assets\
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          & $makeappx.FullName pack /d staging /p Xtranslate-0.1.1.0-x64.msix /o
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xtranslate-msix
+          path: Xtranslate-0.1.1.0-x64.msix
