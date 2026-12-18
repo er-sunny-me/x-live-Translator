@@ -1,6 +1,6 @@
 # Xtranslate (`x-live-Translator`)
 
-**🌐 Website: [zero0.in](https://zero0.in)**
+**🌐 Website: [nexusbot.in](https://nexusbot.in/)**
 
 A **lightweight, real-time voice & live-caption translator** for Windows built in Rust and powered by the **Gemini Live API**.
 
