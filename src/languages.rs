@@ -94,12 +94,11 @@ pub fn name(code: &str) -> &str {
         .map_or(code.trim(), |(_, n)| *n)
 }
 
-pub fn picker(ui: &mut egui::Ui, label: &str, code: &mut String) {
+pub fn picker(ui: &mut egui::Ui, id: &str, code: &mut String) {
     ui.vertical(|ui| {
-        ui.label(label);
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_source(label)
-                .width(126.)
+            egui::ComboBox::from_id_source(id)
+                .width((ui.available_width() - 72.).max(128.))
                 .height(265.)
                 .selected_text(name(code))
                 .show_ui(ui, |ui| {
@@ -112,8 +111,14 @@ pub fn picker(ui: &mut egui::Ui, label: &str, code: &mut String) {
                         }
                     }
                 });
-            ui.add(egui::TextEdit::singleline(code).desired_width(48.))
-                .on_hover_text("Enter any language name or code supported by your model.");
+            ui.add_sized(
+                [60., 34.],
+                egui::TextEdit::singleline(code)
+                    .vertical_align(egui::Align::Center)
+                    .horizontal_align(egui::Align::Center)
+                    .text_color(crate::design::MUTED),
+            )
+            .on_hover_text("Enter any language name or code supported by your model.");
         });
     });
 }

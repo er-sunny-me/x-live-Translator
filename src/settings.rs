@@ -1,5 +1,6 @@
 use self::SettingsTab::*;
 use super::{gemini::models, logger, LiveTransApp};
+use crate::design::*;
 use eframe::egui;
 use tokio::sync::oneshot;
 
@@ -28,12 +29,22 @@ fn voice_picker(
 ) -> Option<PreviewAction> {
     let mut action = None;
     egui::Frame::group(ui.style())
-        .inner_margin(12.)
-        .fill(egui::Color32::from_rgb(32, 24, 25))
+        .inner_margin(16.)
+        .rounding(11.)
+        .fill(BASE)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(label).strong().size(16.));
-            ui.label(hint);
+            let color = if label == "Incoming voice" { ICE } else { MINT };
+            if ui.available_width() > 655. {
+                wave(
+                    ui,
+                    ui.max_rect().right_top() + egui::vec2(-94., 44.),
+                    color,
+                    0.84,
+                );
+            }
+            ui.label(bold(label, 18.).color(color));
+            ui.colored_label(MUTED, hint);
             ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_id_source(label)
@@ -125,7 +136,7 @@ impl ModelPicker {
     }
 
     fn pick(&mut self, ui: &mut egui::Ui, index: usize, heading: &str, id: &mut String) {
-        ui.strong(heading);
+        ui.label(bold(heading, 15.));
         let inherit = index != 0;
         let canonical = models::canonical(id);
         let current = if inherit && id.trim().is_empty() && !self.custom[index] {
@@ -190,7 +201,7 @@ impl LiveTransApp {
             {
                 self.settings = None;
             }
-            ui.heading("Settings");
+            ui.label(bold("Settings", 23.));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_sized(
@@ -198,7 +209,7 @@ impl LiveTransApp {
                         egui::Button::new(
                             egui::RichText::new("Save settings").color(egui::Color32::WHITE),
                         )
-                        .fill(egui::Color32::from_rgb(173, 43, 50)),
+                        .fill(PRIMARY),
                     )
                     .clicked()
                 {
@@ -217,35 +228,77 @@ impl LiveTransApp {
                 }
             });
         });
-        ui.add_space(8.);
-        ui.horizontal_wrapped(|ui| {
-            for (page, label) in [
-                (Voices, "Voices"),
-                (Audio, "Audio"),
-                (Api, "API"),
-                (Captions, "Captions"),
-                (More, "More"),
-            ] {
-                if ui.selectable_label(tab == page, label).clicked() {
-                    self.settings = Some(page);
-                }
-            }
-        });
-        ui.separator();
-        if let Some(message) = self
-            .status_message
-            .as_deref()
-            .filter(|s| *s != "Settings saved.")
-        {
-            ui.label(message);
-        }
-        ui.add_space(6.);
-        egui::ScrollArea::vertical()
-            .id_source(("settings", tab))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.settings_content(ui, tab);
+        ui.add_space(12.);
+        let tabs = [
+            (Voices, "Voices", "Translation voices"),
+            (Audio, "Audio", "Audio routing"),
+            (Api, "API", "Translation providers"),
+            (Captions, "Captions", "Caption pop-up"),
+            (More, "More", "Tools & instructions"),
+        ];
+        let heading = tabs.iter().find(|t| t.0 == tab).unwrap().2;
+        let wide = ui.available_width() >= 760.;
+        let height = ui.available_height();
+        let mut content = |ui: &mut egui::Ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height((height - 40.).max(150.));
+            egui::ScrollArea::vertical()
+                .id_source(("settings", tab))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(bold(heading, 21.));
+                    ui.add_space(5.);
+                    if let Some(message) = self
+                        .status_message
+                        .as_deref()
+                        .filter(|s| *s != "Settings saved.")
+                    {
+                        ui.colored_label(ROSE, message);
+                    }
+                    self.settings_content(ui, tab);
+                });
+        };
+        let mut selected = None;
+        if wide {
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(215., height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        card().inner_margin(14.).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.set_min_height(height - 28.);
+                            for (page, label, _) in tabs {
+                                if segment(ui, label, page == tab, ui.available_width()) {
+                                    selected = Some(page);
+                                }
+                            }
+                        });
+                    },
+                );
+                ui.add_space(2.);
+                ui.allocate_ui_with_layout(
+                    ui.available_size(),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        card().show(ui, &mut content);
+                    },
+                );
             });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                for (page, label, _) in tabs {
+                    if ui.selectable_label(tab == page, label).clicked() {
+                        selected = Some(page);
+                    }
+                }
+            });
+            ui.separator();
+            content(ui);
+        }
+        if selected.is_some() {
+            self.settings = selected;
+        }
     }
 
     fn settings_content(&mut self, ui: &mut egui::Ui, tab: SettingsTab) {
@@ -258,18 +311,21 @@ impl LiveTransApp {
                     &mut self.config.preview_on_select,
                     "Play a sample when I select a voice",
                 );
-                ui.label("Google voice samples play on your local speakers or headphones. No API key needed.");
+                ui.colored_label(
+                    MUTED,
+                    "Samples play on your headphones or speakers. No API key needed.",
+                );
                 ui.add_space(4.);
                 for (is_incoming, title, model, voice) in [
                     (
                         true,
-                        "Target to User   /   What I hear",
+                        "Incoming voice",
                         incoming,
                         &mut self.config.incoming_voice,
                     ),
                     (
                         false,
-                        "User to Target   /   What they hear",
+                        "Outgoing voice",
                         outgoing,
                         &mut self.config.outgoing_voice,
                     ),
@@ -281,7 +337,15 @@ impl LiveTransApp {
                         if let Some(action) = voice_picker(
                             ui,
                             title,
-                            models::label(&model),
+                            &format!(
+                                "{}   /   {}",
+                                if is_incoming {
+                                    "What I hear"
+                                } else {
+                                    "My translated microphone"
+                                },
+                                models::label(&model)
+                            ),
                             voice,
                             self.preview.active(is_incoming),
                             self.config.preview_on_select,
@@ -300,12 +364,13 @@ impl LiveTransApp {
                     }
                     ui.add_space(10.);
                 }
-                ui.add_space(10.);
                 if !self.preview.status.is_empty() {
                     ui.strong(&self.preview.status);
                 }
-                ui.label("Choose a named voice to preview it. Model default has no fixed sample.");
-                ui.label("Voice availability depends on your Gemini Live model.");
+                ui.colored_label(
+                    MUTED,
+                    "Select a named voice to preview it. Availability depends on your model.",
+                );
                 if ui.link("Change models in API settings").clicked() {
                     self.settings = Some(Api);
                 }
@@ -318,18 +383,52 @@ impl LiveTransApp {
             }
             Api => self.draw_api(ui),
             Captions => {
-                ui.strong("Floating captions");
+                ui.colored_label(
+                    MUTED,
+                    "Keep translations visible while you work in another window.",
+                );
                 {
                     let mut panel = self.panel.lock().unwrap();
+                    ui.add_space(10.);
                     ui.checkbox(&mut panel.prefs.always_on_top, "Keep pop-up on top");
                     ui.checkbox(&mut panel.prefs.clear_bg, "Transparent pop-up background");
                     ui.add(
                         egui::Slider::new(&mut panel.prefs.opacity, 0.20..=1.)
                             .text("Pop-up opacity"),
                     );
+                    ui.checkbox(&mut panel.prefs.compact, "Compact controls");
+                    ui.add_space(12.);
+                    ui.label(bold("Show captions from", 16.));
+                    ui.horizontal_wrapped(|ui| {
+                        use crate::popup::PopupFilter::*;
+                        for (value, label) in [
+                            (All, "Both sides"),
+                            (Incoming, "Incoming"),
+                            (Outgoing, "Outgoing"),
+                        ] {
+                            if segment(ui, label, panel.prefs.filter == value, 102.) {
+                                panel.prefs.filter = value;
+                            }
+                        }
+                    });
+                    ui.add_space(14.);
+                    if ui
+                        .button(if panel.open {
+                            "Hide pop-up"
+                        } else {
+                            "Open pop-up"
+                        })
+                        .clicked()
+                    {
+                        panel.open = !panel.open;
+                        panel.last_applied = None;
+                    }
                 }
             }
             More => {
+                crate::support::details(ui);
+                ui.separator();
+                ui.add_space(12.);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Demo preview").clicked() {
                         self.settings = None;
@@ -400,10 +499,19 @@ impl LiveTransApp {
     }
 
     fn draw_api(&mut self, ui: &mut egui::Ui) {
-        ui.label("Gemini API key");
+        crate::support::early_access(ui, false);
+        ui.add_space(10.);
+        ui.label(bold("Gemini Live", 17.));
+        ui.colored_label(
+            MUTED,
+            "Start translation uses your Gemini key and sends selected audio to Google. API usage may incur charges.",
+        );
+        ui.add_space(5.);
+        ui.label(bold("Gemini API key", 15.));
         if ui
             .add(
                 egui::TextEdit::singleline(&mut self.config.gemini_api_key)
+                    .margin(egui::vec2(10., 7.))
                     .password(true)
                     .hint_text("Enter your Gemini API key")
                     .desired_width(f32::INFINITY),
@@ -429,7 +537,10 @@ impl LiveTransApp {
             ui.hyperlink_to("Get a Gemini API key", "https://aistudio.google.com/apikey");
         });
         if self.models.status.is_empty() {
-            ui.label("Showing built-in presets. Refresh to list models for this key.");
+            ui.colored_label(
+                MUTED,
+                "Refresh to see which models Google lists for your key.",
+            );
         } else {
             ui.label(&self.models.status);
         }
@@ -459,7 +570,10 @@ impl LiveTransApp {
             &mut self.config.outgoing_model,
         );
         ui.separator();
-        ui.label("The shared model applies unless you choose a different model for a direction.");
+        ui.colored_label(
+            MUTED,
+            "Both directions use the shared model unless you select an override.",
+        );
         for id in [&self.config.incoming_model, &self.config.outgoing_model] {
             if models::is_translate(&self.config.model_id(id)) {
                 ui.label("Live Translate streams continuously. Default voice may match the speaker. 3.5 Translate uses its own voice and ignores custom prompts.");
@@ -481,7 +595,7 @@ impl LiveTransApp {
         }
         if self.config.virtual_mic_mode {
             if !self.config.direction.mic() {
-                ui.label("Call audio is only active in User to Target or Two-way mode.");
+                ui.label("Call audio is only active in Speak or Two-way mode.");
             } else if let Some(route) = &self.cable {
                 ui.label(format!("App output: {}", route.render));
                 ui.label(format!(
@@ -625,8 +739,9 @@ impl LiveTransApp {
 }
 
 #[test]
-fn settings_fit_minimum_window_and_do_not_mutate_voices() {
+fn settings_fit_compact_and_wide_windows_without_changing_voices() {
     let ctx = egui::Context::default();
+    crate::design::install(&ctx);
     let cfg = crate::Config {
         tour_completed: true,
         direction: crate::Direction::TwoWay,
@@ -638,32 +753,45 @@ fn settings_fit_minimum_window_and_do_not_mutate_voices() {
         .build()
         .unwrap();
     let mut app = LiveTransApp::with_config(std::sync::Arc::new(rt), cfg, None);
-    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(460., 620.));
-    for page in [
-        None,
-        Some(Voices),
-        Some(Audio),
-        Some(Api),
-        Some(Captions),
-        Some(More),
+    app.auth.session = Some(crate::auth::AuthSession::guest());
+    app.start_demo_preview();
+    for (width, height) in [
+        (460., 620.),
+        (799., 620.),
+        (804., 620.),
+        (872., 620.),
+        (1060., 700.),
+        (1600., 900.),
     ] {
-        app.settings = page;
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(rect),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    app.draw_body(ui, ctx);
-                    assert!(
-                        ui.min_rect().right() <= rect.right(),
-                        "Overflow on {page:?}"
-                    );
-                });
-            },
-        );
-        assert_eq!(app.config.incoming_voice.as_deref(), Some("Zubenelgenubi"));
-        assert_eq!(app.config.outgoing_voice.as_deref(), Some("Vindemiatrix"));
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+        for page in [
+            None,
+            Some(Voices),
+            Some(Audio),
+            Some(Api),
+            Some(Captions),
+            Some(More),
+        ] {
+            app.settings = page;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(crate::design::canvas(ctx))
+                        .show(ctx, |ui| {
+                            app.draw_body(ui, ctx);
+                            assert!(
+                                ui.min_rect().right() <= rect.right(),
+                                "Overflow on {page:?} at {width}px"
+                            );
+                        });
+                },
+            );
+            assert_eq!(app.config.incoming_voice.as_deref(), Some("Zubenelgenubi"));
+            assert_eq!(app.config.outgoing_voice.as_deref(), Some("Vindemiatrix"));
+        }
     }
 }

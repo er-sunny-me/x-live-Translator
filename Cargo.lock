@@ -4816,7 +4816,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtranslate"
-version = "0.1.1"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -4825,6 +4825,7 @@ dependencies = [
  "directories",
  "eframe",
  "futures-util",
+ "png",
  "serde",
  "serde_json",
  "tempfile",

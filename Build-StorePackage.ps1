@@ -22,7 +22,9 @@ try {
         $pkgVer = ($meta.packages | Where-Object { $_.name -eq 'xtranslate' }).version
         $Version = "$pkgVer.0"
     }
-    if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') {throw 'MSIX needs a four-part version (e.g. 0.1.1.0)'}
+    if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') {throw 'MSIX needs a four-part version (e.g. 1.0.0.0)'}
+    if (!$LayoutTest -and ([version]$Version).Major -eq 0) { throw 'Store versions must start at 1 or higher.' }
+    if (!$LayoutTest -and ([version]$Version).Revision -ne 0) { throw 'The Store reserves the fourth version component. Use 0.' }
     if (!$SkipCargoBuild) {
         cargo build --locked --release
         if ($LASTEXITCODE) {throw 'Build failed'}
@@ -40,7 +42,7 @@ try {
         $filename='Xtranslate-layout-test.msix'
     } else {
         if ($Publisher -match 'REPLACE_WITH' -or !$Publisher.StartsWith('CN=')) {throw 'Use your Partner Center publisher ID'}
-        $filename='Xtranslate-x64.msix'
+        $filename="Xtranslate-$Version-x64.msix"
     }
     $manifest.Package.Identity.Name=$IdentityName
     $manifest.Package.Identity.Publisher=$Publisher

@@ -63,19 +63,37 @@ fn layout(fonts: &mut FontSystem, text: &str, width: usize, scale: f32) -> Buffe
 
 impl Caption {
     pub fn show(&mut self, ui: &mut egui::Ui, popup: bool) {
-        ui.label(
-            egui::RichText::new(&self.tag)
-                .monospace()
-                .strong()
-                .small()
-                .color(self.color),
-        );
+        let title = match (self.is_incoming, self.tag.contains("TRANS")) {
+            (true, false) => "Incoming",
+            (true, true) => "Translation for you",
+            (false, false) => "You",
+            (false, true) => "Your translation",
+        };
+        let title = if self.demo {
+            format!("Demo   /   {title}")
+        } else {
+            title.into()
+        };
+        ui.label(crate::design::bold(title, 13.).color(self.color));
+        self.show_text(ui, popup);
+    }
+    pub fn show_text(&mut self, ui: &mut egui::Ui, popup: bool) {
         if self.text.is_ascii() {
-            ui.label(
-                egui::RichText::new(&self.text)
-                    .size(16.)
-                    .color(Color32::WHITE),
-            );
+            if ui
+                .add(
+                    egui::Label::new(
+                        egui::RichText::new(&self.text)
+                            .size(17.)
+                            .color(Color32::WHITE),
+                    )
+                    .sense(egui::Sense::click())
+                    .wrap(true),
+                )
+                .on_hover_text("Click to copy caption")
+                .clicked()
+            {
+                ui.output_mut(|o| o.copied_text = self.text.clone());
+            }
         } else {
             let slot = &mut self.layouts[usize::from(popup)];
             let scale = ui.ctx().pixels_per_point();

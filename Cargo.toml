@@ -1,6 +1,6 @@
 [package]
 name = "xtranslate"
-version = "0.1.1"
+version = "1.0.1"
 edition = "2021"
 authors = ["Xtranslate Contributors <aloneheart47315@gmail.com>"]
 description = "Live Voice Translator using Gemini Live API"
@@ -8,7 +8,11 @@ license = "MIT"
 repository = "https://github.com/er-sunny-me/x-live-Translator"
 readme = "README.md"
 
+[features]
+store-capture = ["dep:png"]
+
 [dependencies]
+png = { version = "0.17", optional = true }
 cpal = "0.15"
 tokio = { version = "1.0", features = ["full"] }
 tokio-tungstenite = { version = "0.21", features = ["native-tls"] }

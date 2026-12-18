@@ -4,9 +4,36 @@ A **lightweight, real-time voice & live-caption translator** for Windows built i
 
 Incoming translation, local playback and captions work with standard Windows audio devices. VB-CABLE is optional for sending translated speech to another app.
 
+## Xprovider early access and support
+
+**Xprovider is in testing.** It's Xtranslate’s official service for translation without a personal API key. Select **Register on Discord** on the home screen or in **Settings → API**. Join the [Xtranslate Discord server](https://discord.gg/XGafFDsdKb) and ask the team for early access. Registration happens on Discord. The **Start translation** button in this build still uses Gemini Live and requires your own Gemini key.
+
+For real-time voice support, join the same Discord server. You can also [email support](mailto:er.sunnny.me@gmail.com). **Settings → More** includes both addresses and copy buttons. Email support opens a draft in your mail app. Leave API keys, sign-in codes and private conversations out of support requests.
+
 ---
 
+## Welcome and sign-in
+
+Choose **Continue as guest** to open the translator directly. Clear **Remember me on this PC** for a session that ends on exit. The **Guest** or **Account** menu lets you sign in later, leave guest mode, or sign out. Stop translation before changing accounts. **Settings → More → Quick tour** is available anytime.
+
+Google, GitHub and Microsoft sign-in are optional. A provider marked **Set up** has no client ID in this installation. Select it for setup help and use **Check again** after updating the local configuration. Sign-in identifies a local profile. All profiles on the current Windows account share translation settings and the Gemini key. Live translation needs a separate Gemini key, even if you used Google sign-in.
+
+### Configuring providers for development and distribution
+
+Copy the blank `.env.example` template to `%APPDATA%\x-live-Translator\.env` for local testing. A Cargo checkout also reads the project `.env`. Environment variables override files. Keep credentials out of the repository and the Store package. The default callback is `http://127.0.0.1:54321/callback`. Configure the same callback in the provider registration when required.
+
+| Provider | Runtime client ID | Publisher build variable for the public client ID | Application flow |
+| --- | --- | --- | --- |
+| [Google](https://developers.google.com/identity/protocols/oauth2/native-app) | GOOGLE_CLIENT_ID | XTRANSLATE_GOOGLE_CLIENT_ID | Desktop browser with PKCE |
+| [GitHub](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps) | GITHUB_CLIENT_ID | XTRANSLATE_GITHUB_CLIENT_ID | Enable device flow. Copy the displayed code and select Open GitHub. |
+| [Microsoft](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url) | MICROSOFT_CLIENT_ID | XTRANSLATE_MICROSOFT_CLIENT_ID | Desktop public client with PKCE and Microsoft Graph User.Read |
+
+Set the public build variables before building a distribution and test each provider with the registered client. Optional local secret fields are for development only. Never distribute a confidential client secret. Provider registration, access policies and consent are separate from Microsoft Store packaging.
+
 ## Using Xtranslate
+
+- Choose **Listen**, **Two-way** or **Speak**. Filter live captions with **All**, **Incoming** or **Outgoing**. Click text to copy a caption. **Clear** removes the visible and filtered history in both windows.
+- Select **Try offline demo** to see sample captions before entering a key. On narrow windows the captions appear below the controls.
 
 - Open **Pop-up** to see the same live captions over another app. Drag the title to move it. Use **Pin**, **Mini**, **Box**, the opacity slider and **All / IN / OUT** to control the overlay. Closing the overlay leaves translation running. Stop from either window.
 - **Settings → More → Demo preview** shows a fixed, offline English and Hindi conversation. It never opens a mic or sends audio. Starting a live session removes demo captions.
@@ -19,7 +46,7 @@ Incoming translation, local playback and captions work with standard Windows aud
 
 - **Windows 10 / 11** (64-bit)
 - **Rust** (`stable` toolchain via [rustup.rs](https://rustup.rs/)) to build from source
-- **Gemini API Key** from [Google AI Studio](https://aistudio.google.com/)
+- **Gemini API Key** from [Google AI Studio](https://aistudio.google.com/) for Gemini Live. The offline demo and Xprovider registration work without one.
 
 ---
 
@@ -35,8 +62,8 @@ Incoming translation, local playback and captions work with standard Windows aud
 
 | Direction | Input | Translation |
 | --- | --- | --- |
-| Target → User (default) | Windows system audio only | My language, speakers and captions |
-| User → Target | Microphone only | Target language, captions and selected audio output |
+| Listen, Target → User (default) | Windows system audio only | My language, speakers and captions |
+| Speak, User → Target | Microphone only | Target language, captions and selected audio output |
 | Two-way | Both inputs | Both translations |
 
 **Hear my translation on speakers / headphones** is on by default. When you enable call audio, only VB-CABLE receives your translated voice. Turn off both options for outgoing captions only.
@@ -51,7 +78,7 @@ Under **Settings → Audio**, adjust **Mic noise threshold** if room noise trigg
 
 ## Voices and models
 
-Stop translation before opening **Settings**. In **Voices**, select a preset separately for **Target to User** (the translation you hear) and **User to Target** (your translated microphone). The **Change voices** shortcut opens the same page. **Model default** leaves voice selection to Gemini. Swapping languages keeps each voice with its direction.
+Stop translation before opening **Settings**. In **Voices**, select a preset separately for **Target to User** (the translation you hear) and **User to Target** (your translated microphone). The **Change** shortcut opens the same page. **Model default** leaves voice selection to Gemini. Swapping languages keeps each voice with its direction.
 
 Selecting any of the 30 named voices plays a short Google reference sample on the local playback device. Use **Stop** or **Preview** to stop or replay it. Clear **Play a sample when I select a voice** for manual previews. The first play of each preset needs internet access. Samples stay in memory until the app closes. Preview uses no Gemini key, microphone or VB-CABLE. Model default and automatic speaker matching have no fixed sample. Actual translated speech varies by language and model.
 
@@ -83,6 +110,8 @@ Target → User leaves the call route off even if you enabled it in another mode
 ## Building and testing
 
 Run `cargo test --locked`, `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings`. With all calls disconnected and VB-CABLE installed, run `cargo test --release --locked check_vbcable_signal -- --ignored --nocapture` for a four-second noise probe. It checks the local cable for gaps and repeated or missing audio.
+
+For Store screenshots run `cargo run --locked --features store-capture -- --store-capture`. The read-only fixture renders five PNGs under `target/Store-1.0.1.0/Screenshots`. It uses sample settings, an offline conversation, and a placeholder for the configured button state. The normal release build excludes this feature.
 
 The main binary contains the live overlay. The original separate pop-up project is an offline prototype.
 

@@ -1,14 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod auth;
 mod captions;
 mod config;
+mod design;
 mod gemini;
+mod home;
 mod languages;
 mod logger;
 mod popup;
 mod preview;
 mod settings;
+#[cfg(feature = "store-capture")]
+mod store_capture;
+mod support;
 use settings::SettingsTab;
 
 use anyhow::Result;
@@ -31,6 +37,10 @@ enum UiEvent {
 }
 
 pub fn main() -> eframe::Result<()> {
+    #[cfg(feature = "store-capture")]
+    if std::env::args().any(|a| a == "--store-capture") {
+        return store_capture::run();
+    }
     logger::init();
 
     let rt = Arc::new(
@@ -48,7 +58,7 @@ pub fn main() -> eframe::Result<()> {
                 ))
                 .expect("bundled app icon"),
             )
-            .with_inner_size([680.0, 720.0])
+            .with_inner_size([1060.0, 700.0])
             .with_min_inner_size([460.0, 620.0]),
         ..Default::default()
     };
@@ -57,23 +67,7 @@ pub fn main() -> eframe::Result<()> {
         "Xtranslate",
         options,
         Box::new(|cc| {
-            let mut visuals = egui::Visuals::dark();
-            visuals.selection.bg_fill = egui::Color32::from_rgb(180, 40, 40);
-            visuals.hyperlink_color = egui::Color32::from_rgb(255, 80, 80);
-            visuals.window_fill = egui::Color32::from_rgb(20, 15, 15);
-            visuals.panel_fill = egui::Color32::from_rgb(20, 15, 15);
-
-            visuals.widgets.noninteractive.bg_stroke.color = egui::Color32::from_rgb(80, 20, 20);
-            visuals.widgets.inactive.bg_stroke.color = egui::Color32::from_rgb(100, 30, 30);
-            visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(30, 15, 15);
-
-            visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(50, 20, 20);
-            visuals.widgets.hovered.bg_stroke.color = egui::Color32::from_rgb(200, 50, 50);
-
-            visuals.widgets.active.bg_fill = egui::Color32::from_rgb(180, 40, 40);
-
-            cc.egui_ctx.set_visuals(visuals);
-
+            design::install(&cc.egui_ctx);
             Box::new(LiveTransApp::new(rt)) as Box<dyn eframe::App>
         }),
     )
@@ -105,6 +99,9 @@ struct LiveTransApp {
     demo_step: usize,
     demo_started_at: Option<Instant>,
     has_demo_captions: bool,
+    caption_filter: popup::PopupFilter,
+    logo: Option<egui::TextureHandle>,
+    auth: auth::AuthState,
 }
 
 impl LiveTransApp {
@@ -121,11 +118,13 @@ impl LiveTransApp {
                 )),
             ),
         };
-        Self::with_config(rt, config, status_message)
+        let mut app = Self::with_config(rt, config, status_message);
+        app.auth = auth::AuthState::load_or_default();
+        app
     }
 
     fn with_config(rt: Arc<Runtime>, config: Config, status_message: Option<String>) -> Self {
-        let show_tour = !config.tour_completed && !config.load_failed;
+        let show_tour = false; // The welcome screen replaces the automatic tour. More can replay it.
         let panel = Arc::new(Mutex::new(popup::PopupSharedState {
             prefs: config.popup.clone(),
             ..Default::default()
@@ -161,6 +160,9 @@ impl LiveTransApp {
             demo_step: 0,
             demo_started_at: None,
             has_demo_captions: false,
+            caption_filter: popup::PopupFilter::All,
+            logo: None,
+            auth: auth::AuthState::default(),
         }
     }
 
@@ -225,6 +227,7 @@ impl LiveTransApp {
             return;
         }
         self.clear_demo_captions();
+        self.caption_filter = popup::PopupFilter::All;
         self.demo_active = true;
         self.demo_step = 0;
         self.demo_started_at = Some(Instant::now());
@@ -290,11 +293,8 @@ impl LiveTransApp {
         }
 
         let modal_frame = egui::Frame::window(&ctx.style())
-            .fill(egui::Color32::from_rgb(32, 22, 24))
-            .stroke(egui::Stroke::new(
-                1.5_f32,
-                egui::Color32::from_rgb(200, 65, 65),
-            ))
+            .fill(design::CARD)
+            .stroke(egui::Stroke::new(1.5_f32, design::EDGE))
             .inner_margin(egui::Margin::same(16.0));
         let body_color = egui::Color32::from_rgb(235, 228, 228);
 
@@ -328,21 +328,21 @@ impl LiveTransApp {
                     ui.add_space(6.0);
                     ui.label(
                         egui::RichText::new(
-                            "By default, 1-Way (Target -> User) is ON so incoming audio translates out-of-the-box with no extra drivers.",
+                            "Listen translates incoming audio into your language. Choose a source in Settings > Audio to follow a browser, game or call.",
                         )
                         .color(body_color),
                     );
                     ui.add_space(8.0);
                     ui.label(
                         egui::RichText::new(
-                            "• 1-Way (Target -> User, Default): Captures Discord/Browser/Game audio via WASAPI Process Loopback into [IN] live captions + your speakers.",
+                            "Speak translates your microphone into the target language.",
                         )
                         .color(body_color),
                     );
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(
-                            "• 2-Way / User -> Target: Also translates your mic into [OUT] captions (or VB-CABLE for calls — explained in Step 3).",
+                            "Two-way translates both sides of a conversation. Use headphones to help prevent echoes.",
                         )
                         .color(body_color),
                     );
@@ -375,7 +375,7 @@ impl LiveTransApp {
                     let demo_btn = egui::Button::new(
                         egui::RichText::new("Try Demo Preview").color(egui::Color32::WHITE),
                     )
-                    .fill(egui::Color32::from_rgb(185, 45, 45));
+                    .fill(design::PRIMARY);
                     if ui.add(demo_btn).clicked() {
                         self.start_demo_preview();
                     }
@@ -392,7 +392,7 @@ impl LiveTransApp {
                     ui.add_space(8.);
                     ui.label("Incoming audio, local listening and captions work without VB-CABLE.");
                     ui.add_space(8.);
-                    ui.label("For calls, choose User to Target or Two-way. In Settings > Audio, enable Send my translated voice to the call. Xtranslate automatically selects the VB-CABLE playback device.");
+                    ui.label("For calls, choose Speak or Two-way. In Settings > Audio, enable Send my translated voice to the call. Xtranslate automatically selects the VB-CABLE playback device.");
                     ui.add_space(8.);
                     ui.label("In Discord or Meet, choose CABLE Output as the microphone. Keep your headphones as the output device.");
                 }
@@ -406,7 +406,7 @@ impl LiveTransApp {
                     self.complete_tour();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let primary_fill = egui::Color32::from_rgb(185, 45, 45);
+                    let primary_fill = design::PRIMARY;
                     if self.tour_step < 2 {
                         let next_btn = egui::Button::new(
                             egui::RichText::new("Next").color(egui::Color32::WHITE),
@@ -468,7 +468,7 @@ impl LiveTransApp {
             self.settings = Some(SettingsTab::Api);
         }
         if let Err(e) = self.config.validate() {
-            self.status_message = Some(format!("⚠️ {}", e));
+            self.status_message = Some(e.to_string());
             return;
         }
 
@@ -485,6 +485,7 @@ impl LiveTransApp {
 
         self.stop_tx = Some(stop_tx);
         self.ui_rx = Some(ui_rx);
+        self.caption_filter = popup::PopupFilter::All;
         self.is_running = true;
         self.ready = [false; 2];
         self.status_message = None;
@@ -545,7 +546,7 @@ impl LiveTransApp {
                     self.is_running = false;
                     self.stop_tx = None;
                     if let Some(e) = err {
-                        self.status_message = Some(format!("⚠️ {}", e));
+                        self.status_message = Some(e);
                     }
                 }
             }
@@ -554,8 +555,7 @@ impl LiveTransApp {
 }
 
 impl LiveTransApp {
-    fn draw_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        // Primary Controls
+    fn recovery(&mut self, ui: &mut egui::Ui) {
         if self.config.load_failed {
             ui.colored_label(egui::Color32::YELLOW,"Settings could not be read. Original file preserved. Retry after restoring the file or back it up and use new settings.");
             ui.horizontal_wrapped(|ui| {
@@ -580,236 +580,6 @@ impl LiveTransApp {
                 }
             });
         }
-        ui.add_enabled_ui(!self.is_running, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                languages::picker(ui, "My language", &mut self.config.my_language);
-                if ui.button("Swap").clicked() {
-                    std::mem::swap(
-                        &mut self.config.my_language,
-                        &mut self.config.target_language,
-                    );
-                }
-                languages::picker(ui, "Target language", &mut self.config.target_language);
-            });
-        });
-
-        ui.add_space(10.0);
-        ui.add_enabled_ui(!self.is_running, |ui| {
-            let prev_dir = self.config.direction;
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Direction");
-                ui.selectable_value(
-                    &mut self.config.direction,
-                    Direction::TargetToUser,
-                    "Target to User",
-                );
-                ui.selectable_value(&mut self.config.direction, Direction::TwoWay, "Two-way");
-                ui.selectable_value(
-                    &mut self.config.direction,
-                    Direction::UserToTarget,
-                    "User to Target",
-                );
-            });
-            if self.config.direction != prev_dir {
-                self.cable = Self::call_route(&self.config);
-                self.route_failed = false;
-            }
-        });
-        ui.add_space(6.);
-        ui.horizontal_wrapped(|ui| {
-            if self.config.direction.system() {
-                ui.colored_label(
-                    egui::Color32::from_rgb(147, 211, 238),
-                    format!("IN   {}", self.config.voice_label(true)),
-                );
-            }
-            if self.config.direction.mic() {
-                ui.colored_label(
-                    egui::Color32::from_rgb(162, 219, 168),
-                    format!("OUT   {}", self.config.voice_label(false)),
-                );
-            }
-            if !self.is_running && ui.link("Change voices").clicked() {
-                self.settings = Some(SettingsTab::Voices);
-            }
-        });
-        if self.config.mic_output() == MicOutput::VbCable
-            && (self.cable.is_none() || self.route_failed)
-        {
-            ui.colored_label(
-                egui::Color32::YELLOW,
-                "Call audio unavailable. Check Settings > Audio. Outgoing captions still work.",
-            );
-        }
-        ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
-            if self.is_running {
-                if ui
-                    .add_sized(
-                        [200.0, 38.0],
-                        egui::Button::new(
-                            egui::RichText::new("STOP TRANSLATION")
-                                .size(15.0)
-                                .color(egui::Color32::WHITE),
-                        ),
-                    )
-                    .clicked()
-                {
-                    self.stop_translation();
-                }
-                ui.add_space(10.0);
-                ui.label(
-                    egui::RichText::new(self.connection_label())
-                        .color(if self.connection_label() == "Ready" {
-                            egui::Color32::GREEN
-                        } else {
-                            egui::Color32::YELLOW
-                        })
-                        .strong(),
-                );
-            } else {
-                if ui
-                    .add_sized(
-                        [200.0, 38.0],
-                        egui::Button::new(
-                            egui::RichText::new(if self.config.gemini_api_key.trim().is_empty() {
-                                "SET UP API KEY"
-                            } else {
-                                "START TRANSLATION"
-                            })
-                            .size(15.0)
-                            .color(egui::Color32::WHITE),
-                        )
-                        .fill(egui::Color32::from_rgb(173, 43, 50)),
-                    )
-                    .clicked()
-                {
-                    if self.config.gemini_api_key.trim().is_empty() {
-                        self.settings = Some(SettingsTab::Api);
-                    } else {
-                        self.start_translation(ctx);
-                    }
-                }
-                ui.add_space(10.0);
-                ui.label(
-                    egui::RichText::new("Stopped")
-                        .color(egui::Color32::from_gray(190))
-                        .strong(),
-                );
-            }
-        });
-
-        if let Some(ref status) = self.status_message {
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(status).small());
-        }
-    }
-
-    fn draw_body(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.style_mut()
-            .visuals
-            .widgets
-            .noninteractive
-            .fg_stroke
-            .color = egui::Color32::from_gray(211);
-        ui.spacing_mut().item_spacing.y = 6.;
-        ui.spacing_mut().interact_size.y = 23.;
-        if let Some(tab) = self.settings {
-            self.draw_settings(ui, tab);
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.heading(
-                egui::RichText::new("Xtranslate")
-                    .size(24.0)
-                    .color(egui::Color32::from_rgb(255, 100, 100)),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        !self.is_running && !self.config.load_failed,
-                        egui::Button::new("Settings"),
-                    )
-                    .on_disabled_hover_text("Stop translation or recover your settings first.")
-                    .clicked()
-                {
-                    self.settings = Some(if self.config.gemini_api_key.trim().is_empty() {
-                        SettingsTab::Api
-                    } else {
-                        SettingsTab::Voices
-                    });
-                }
-                let mut panel = self.panel.lock().unwrap();
-                if ui
-                    .button(if panel.open { "Hide pop-up" } else { "Pop-up" })
-                    .clicked()
-                {
-                    panel.open = !panel.open;
-                    panel.last_applied = None;
-                }
-                ui.add_space(8.0);
-                let mode_label = match self.config.mic_output() {
-                    MicOutput::VbCable
-                        if self.cable.is_none() || (self.is_running && self.route_failed) =>
-                    {
-                        "Outgoing captions only"
-                    }
-                    MicOutput::VbCable => "VB-CABLE",
-                    MicOutput::Captions => "Outgoing captions only",
-                    _ => "Local audio",
-                };
-                if ui.available_width() > 142. {
-                    ui.label(mode_label);
-                }
-            });
-        });
-
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(8.0);
-
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            self.draw_controls(ui, ctx);
-            // Live Captions Panel
-            ui.add_space(12.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Live Captions").strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Clear").clicked() {
-                        self.clear_all();
-                    }
-                });
-            });
-
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_min_height(
-                    (ui.ctx().screen_rect().height() - ui.cursor().top() - 30.).clamp(220., 480.),
-                );
-                ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical()
-                    .id_source("captions_scroll")
-                    .max_height(ui.available_height().clamp(300.0, 480.0))
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        let mut panel = self.panel.lock().unwrap();
-                        if panel.captions.0.is_empty() {
-                            ui.label(
-                                egui::RichText::new(
-                                    "Live captions for the selected direction will appear here.",
-                                )
-                                .weak()
-                                .italics(),
-                            );
-                        } else {
-                            for line in &mut panel.captions.0 {
-                                line.show(ui, false);
-                            }
-                        }
-                    });
-            });
-        });
     }
 }
 
@@ -818,6 +588,23 @@ impl eframe::App for LiveTransApp {
         let was_running = self.is_running;
         let was_demo = self.demo_active;
         self.drain_ui_events();
+        self.auth.poll(ctx);
+        if self.auth.needs_gate() {
+            self.preview.stop();
+            let mut panel = self.panel.lock().unwrap();
+            panel.open = false;
+            panel.action = None;
+            panel.last_applied = None;
+            drop(panel);
+            auth::ui::draw_login_screen(&mut self.auth, &self.rt, ctx, &mut self.logo);
+            if !self.auth.needs_gate() {
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if let Some(message) = self.auth.notice.take() {
+            self.status_message = Some(message);
+        }
         let action = {
             let mut panel = self.panel.lock().unwrap();
             self.config.popup = panel.prefs.clone();
@@ -844,18 +631,20 @@ impl eframe::App for LiveTransApp {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_enabled_ui(!self.show_tour, |ui| {
-                self.draw_body(ui, ctx);
+        egui::CentralPanel::default()
+            .frame(design::canvas(ctx))
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!self.show_tour, |ui| {
+                    self.draw_body(ui, ctx);
+                });
+                if self.show_tour {
+                    ui.painter().rect_filled(
+                        ctx.screen_rect(),
+                        0.0,
+                        egui::Color32::from_black_alpha(135),
+                    );
+                }
             });
-            if self.show_tour {
-                ui.painter().rect_filled(
-                    ctx.screen_rect(),
-                    0.0,
-                    egui::Color32::from_black_alpha(135),
-                );
-            }
-        });
 
         if self.settings != Some(SettingsTab::Voices) || self.is_running {
             self.preview.stop();

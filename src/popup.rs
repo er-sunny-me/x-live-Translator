@@ -116,14 +116,14 @@ pub fn show_popup_panel(ctx: &egui::Context, shared: &Arc<Mutex<PopupSharedState
             let (panel_bg, header_bg, border_stroke) = if st.prefs.clear_bg {
                 (
                     Color32::from_rgb(2, 2, 2),
-                    Color32::from_rgb(28, 12, 16),
+                    crate::design::CARD,
                     Stroke::NONE,
                 )
             } else {
                 (
-                    Color32::from_rgb(18, 11, 13),
-                    Color32::from_rgb(36, 15, 20),
-                    Stroke::new(1.5_f32, Color32::from_rgb(185, 48, 56)),
+                    crate::design::BASE,
+                    crate::design::CARD,
+                    Stroke::new(1.5_f32, crate::design::EDGE),
                 )
             };
 
@@ -138,6 +138,10 @@ pub fn show_popup_panel(ctx: &egui::Context, shared: &Arc<Mutex<PopupSharedState
                         .inner_margin(Margin::same(0.0_f32)),
                 )
                 .show(ui_ctx, |ui| {
+                    ui.spacing_mut().interact_size.y = 22.;
+                    ui.spacing_mut().button_padding = egui::vec2(4.,3.);
+                    ui.spacing_mut().slider_width = 80.;
+                    ui.spacing_mut().item_spacing=egui::vec2(6.,4.);
                     // Draggable Top Bar
                     egui::Frame::none()
                         .fill(header_bg)
@@ -158,12 +162,12 @@ pub fn show_popup_panel(ctx: &egui::Context, shared: &Arc<Mutex<PopupSharedState
                                     .circle_filled(dot_rect.center(), 4.0_f32, dot_color);
 
                                 let title=ui.add(egui::Label::new(
-                                    RichText::new("Xtranslate").strong().color(Color32::from_rgb(255,110,110))
+                                    RichText::new("Xtranslate").strong().color(crate::design::TEXT)
                                 ).sense(egui::Sense::drag()));
                                 let status=ui.add(egui::Label::new(
-                                    RichText::new(status_label).small().color(Color32::from_rgb(210,192,196))
+                                    RichText::new(status_label).small().color(crate::design::MUTED)
                                 ).sense(egui::Sense::drag()));
-                                let space=(ui.available_width()-245.).max(0.);
+                                let space=(ui.available_width()-306.).max(0.);
                                 let gap=ui.allocate_response(egui::vec2(space,17.),egui::Sense::drag());
                                 if title.drag_started() || status.drag_started() || gap.drag_started(){
                                     ui_ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -242,9 +246,9 @@ pub fn show_popup_panel(ctx: &egui::Context, shared: &Arc<Mutex<PopupSharedState
                                         let btn =
                                             egui::Button::new(RichText::new(lbl).small()).fill(
                                                 if active {
-                                                    Color32::from_rgb(175, 40, 45)
+                                                    crate::design::PRIMARY
                                                 } else {
-                                                    Color32::from_rgb(35, 20, 24)
+                                                    crate::design::FIELD
                                                 },
                                             );
                                         if ui.add(btn).clicked() {
