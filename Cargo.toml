@@ -1,6 +1,6 @@
 [package]
 name = "xtranslate"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 authors = ["LiveTrans Team <team@example.com>"]
 description = "Live Voice Translator using Gemini Live API"
@@ -16,6 +16,7 @@ anyhow = "1.0"
 futures-util = "0.3"
 eframe = "0.27"
 directories = "5.0"
+ureq = { version = "2", features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

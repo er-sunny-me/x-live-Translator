@@ -2,6 +2,7 @@ mod audio;
 mod config;
 mod gemini;
 mod logger;
+mod updater;
 
 use anyhow::Result;
 use audio::virtual_driver_manager::{self, VirtualDriverState};
@@ -9,7 +10,7 @@ use config::{Config, Direction, MicOutput};
 use eframe::egui;
 use gemini::session::{CaptionEvent, CaptionKind, SessionType};
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
@@ -81,6 +82,8 @@ struct LiveTransApp {
     status_message: Option<String>,
     captions: VecDeque<(String, String, egui::Color32)>,
     show_settings: bool,
+    update: Arc<Mutex<Option<updater::UpdateInfo>>>,
+    update_check_started: std::time::Instant,
 }
 
 impl LiveTransApp {
@@ -98,6 +101,17 @@ impl LiveTransApp {
         let auto_mic_name = audio::devices::resolved_default_physical_input_name();
         let auto_output_name = audio::devices::resolved_default_physical_output_name();
         let driver_state = virtual_driver_manager::inspect_virtual_driver();
+        // Direct-download builds check GitHub Releases once on start.
+        // Store installs update through the Microsoft Store instead.
+        let update: Arc<Mutex<Option<updater::UpdateInfo>>> = Arc::new(Mutex::new(None));
+        {
+            let slot = Arc::clone(&update);
+            updater::check_in_background(move |info| {
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = Some(info);
+                }
+            });
+        }
         Self {
             config,
             rt,
@@ -114,6 +128,8 @@ impl LiveTransApp {
             status_message,
             captions: VecDeque::with_capacity(MAX_CAPTIONS),
             show_settings: false,
+            update,
+            update_check_started: std::time::Instant::now(),
         }
     }
 
@@ -268,6 +284,17 @@ impl eframe::App for LiveTransApp {
         if self.is_running {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+        // Keep repainting briefly so the update banner can appear when the
+        // background GitHub check finishes (it times out after 8 seconds).
+        let update_pending = self
+            .update
+            .lock()
+            .map(|guard| guard.is_none())
+            .unwrap_or(false);
+        if update_pending && self.update_check_started.elapsed() < std::time::Duration::from_secs(15)
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -289,6 +316,26 @@ impl eframe::App for LiveTransApp {
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(8.0);
+
+            let update_info = self.update.lock().ok().and_then(|guard| guard.clone());
+            if let Some(info) = update_info {
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 180, 80),
+                        format!(
+                            "Update available: v{} (you have v{})",
+                            info.version,
+                            updater::CURRENT_VERSION
+                        ),
+                    );
+                    if ui.button("Download").clicked() {
+                        let _ = std::process::Command::new("cmd")
+                            .args(["/C", "start", "", &info.release_url])
+                            .spawn();
+                    }
+                });
+                ui.add_space(10.0);
+            }
 
             egui::ScrollArea::vertical().show(ui, |ui| {
                 // Primary Controls

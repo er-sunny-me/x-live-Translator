@@ -1,0 +1,43 @@
+name: Release
+
+# Push a tag like v0.1.1 and this builds xtranslate.exe on Windows,
+# then publishes a GitHub Release with the exe + its SHA-256.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Package + checksum
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\xtranslate.exe "dist\xtranslate-$version.exe"
+          $hash = (Get-FileHash "dist\xtranslate-$version.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  xtranslate-$version.exe" | Out-File -Encoding ascii "dist\xtranslate-$version.exe.sha256"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/xtranslate-*.exe
+            dist/xtranslate-*.exe.sha256
+          generate_release_notes: true
